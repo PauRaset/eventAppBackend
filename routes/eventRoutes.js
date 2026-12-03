@@ -1630,6 +1630,7 @@ function shapePublicUser(req, u) {
 router.post("/", anyAuth, ensureUserId, upload.single("image"), async (req, res) => {
   try {
     stripGuestListKeys(req.body); // la lista se configura aparte (guest-list-config)
+    stripOperatorKeys(req.body, "POST /events");
     const {
       title,
       description,
@@ -4457,9 +4458,22 @@ function stripGuestListKeys(body) {
   return body;
 }
 
+// Operadores de Mongo en el body ("$set", "$inc"...): findOneAndUpdate los
+// aplicaría tal cual y se saltarían las listas de campos protegidos de abajo.
+// Ningún cliente legítimo los envía: se quitan y se deja constancia.
+function stripOperatorKeys(body, logTag) {
+  if (!body || typeof body !== "object") return body;
+  const removed = Object.keys(body).filter((k) => k.startsWith("$"));
+  if (removed.length) {
+    removed.forEach((k) => delete body[k]);
+    console.warn(`[${logTag}] claves con "$" ignoradas en el body`, { keys: removed });
+  }
+  return body;
+}
+
 // Helpers para update
 function sanitizeUpdate(payload) {
-  const clean = stripGuestListKeys({ ...payload });
+  const clean = stripOperatorKeys(stripGuestListKeys({ ...payload }), "UPDATE /events/:id");
   [
     "_id",
     "id",
