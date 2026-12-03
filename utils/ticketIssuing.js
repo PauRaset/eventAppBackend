@@ -123,6 +123,11 @@ async function issueTicketsForOrder({ order, eventId, qty, ownerUserId, email })
       serial,
       tokenHash,
       status: 'issued',
+      // Lista de promotores: la entrada hereda el canal de la orden. Órdenes
+      // normales (sin estos campos) -> 'general' / null, como hasta ahora.
+      channel: order.channel === 'list' ? 'list' : 'general',
+      promoterId: order.promoterId || null,
+      promoterCode: order.promoterCode || null,
     });
 
     created.push({ doc: t, serial, qrPngBuffer });
