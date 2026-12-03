@@ -1,0 +1,265 @@
+// routes/promoterRoutes.js
+// Promotores de un club (panel). Montado en /api/clubs (index.js).
+//   GET   /api/clubs/:clubId/promoters[?active=true|false]
+//   POST  /api/clubs/:clubId/promoters
+//   PATCH /api/clubs/:clubId/promoters/:promoterId
+// No hay DELETE: se desactivan con active: false.
+//
+// Acceso: requireClubAccessByParam (el mismo del resto del panel): dueño o
+// manager del Club, o la propia cuenta de club. :clubId se resuelve SIEMPRE al
+// User club dueño (utils/clubOwner.js), que es lo que se guarda en clubUserId.
+const express = require('express');
+
+const Promoter = require('../models/Promoter');
+const Ticket = require('../models/Ticket');
+const { PAYOUT_TYPES, PROMOTER_CODE_RE } = require('../models/Promoter');
+const { requireClubAccessByParam } = require('./clubRoutes');
+const { resolveClubOwner } = require('../utils/clubOwner');
+
+const router = express.Router();
+
+const HEX24 = /^[a-fA-F0-9]{24}$/;
+const NAME_MAX = 100;
+const PHONE_MAX = 30;
+const NOTES_MAX = 1000;
+
+const fail = (res, status, error, message) => res.status(status).json({ error, message });
+
+/** Tras el control de acceso: req.clubOwner = { clubUserId, clubDoc } */
+async function attachClubOwner(req, res, next) {
+  try {
+    const owner = await resolveClubOwner(req.params.clubId);
+    if (owner.error === 'club_owner_unresolved') {
+      console.warn('[promoters] club sin dueño resoluble', { clubId: req.params.clubId });
+      return fail(res, 409, 'club_owner_unresolved', 'No se encuentra la cuenta de club dueña de este club');
+    }
+    if (owner.error) return fail(res, 404, 'club_not_found', 'Club no encontrado');
+    req.clubOwner = owner;
+    return next();
+  } catch (err) {
+    console.error('[promoters] error resolviendo el club:', err?.message || err);
+    return fail(res, 500, 'server_error', 'Error del servidor');
+  }
+}
+
+const clubAccess = [...requireClubAccessByParam('clubId'), attachClubOwner];
+
+function view(p) {
+  return {
+    _id: p._id,
+    id: String(p._id),
+    clubUserId: p.clubUserId,
+    clubDoc: p.clubDoc || null,
+    name: p.name,
+    phone: p.phone || '',
+    code: p.code,
+    active: p.active !== false,
+    payoutType: p.payoutType || 'none',
+    payoutAmount: Number(p.payoutAmount || 0),
+    notes: p.notes || '',
+    createdAt: p.createdAt,
+    updatedAt: p.updatedAt,
+  };
+}
+
+/** "  marc " -> "MARC"; null si no cumple /^[A-Z0-9]{3,16}$/ */
+function normalizeCode(raw) {
+  if (typeof raw !== 'string') return null;
+  const c = raw.trim().toUpperCase();
+  return PROMOTER_CODE_RE.test(c) ? c : null;
+}
+
+/** Base de código desde el nombre: mayúsculas, sin acentos ni espacios, recortado. */
+function codeBaseFromName(name) {
+  let base = String(name || '')
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 12);
+  if (base.length < 3) base = `${base}PROMO`.slice(0, 12);
+  return base;
+}
+
+/** Candidatos: BASE, BASE2, BASE3... (máx. 16 caracteres) */
+function codeCandidates(base, from, count) {
+  const out = [];
+  for (let n = from; n < from + count; n++) {
+    if (n === 1) out.push(base);
+    else out.push(`${base.slice(0, 16 - String(n).length)}${n}`);
+  }
+  return out;
+}
+
+/** Primer código libre del club a partir de la base. */
+async function generateFreeCode(clubUserId, base, skip = new Set()) {
+  for (let from = 1; from < 1000; from += 50) {
+    const candidates = codeCandidates(base, from, 50).filter((c) => !skip.has(c));
+    const taken = await Promoter.find({ clubUserId, code: { $in: candidates } }).select('code').lean();
+    const takenSet = new Set(taken.map((t) => t.code));
+    const free = candidates.find((c) => !takenSet.has(c));
+    if (free) return free;
+  }
+  return null;
+}
+
+/**
+ * Valida los campos editables presentes en el body.
+ * -> { fields } | { error, message }
+ */
+function readFields(body, { requireName }) {
+  const b = body && typeof body === 'object' ? body : {};
+  const fields = {};
+
+  if (b.name !== undefined || requireName) {
+    const name = typeof b.name === 'string' ? b.name.trim() : '';
+    if (!name || name.length > NAME_MAX) {
+      return { error: 'invalid_name', message: `El nombre es obligatorio (máx. ${NAME_MAX} caracteres)` };
+    }
+    fields.name = name;
+  }
+  if (b.phone !== undefined) {
+    if (b.phone !== null && typeof b.phone !== 'string') return { error: 'invalid_phone', message: 'Teléfono no válido' };
+    const phone = (b.phone || '').trim();
+    if (phone.length > PHONE_MAX || (phone && !/^[+\d\s().-]+$/.test(phone))) {
+      return { error: 'invalid_phone', message: 'Teléfono no válido' };
+    }
+    fields.phone = phone;
+  }
+  if (b.active !== undefined) {
+    if (typeof b.active !== 'boolean') return { error: 'invalid_active', message: 'active debe ser true o false' };
+    fields.active = b.active;
+  }
+  if (b.payoutType !== undefined) {
+    if (!PAYOUT_TYPES.includes(b.payoutType)) {
+      return { error: 'invalid_payout_type', message: `payoutType debe ser uno de: ${PAYOUT_TYPES.join(', ')}` };
+    }
+    fields.payoutType = b.payoutType;
+  }
+  if (b.payoutAmount !== undefined) {
+    const n = typeof b.payoutAmount === 'string' && b.payoutAmount.trim() !== '' ? Number(b.payoutAmount) : b.payoutAmount;
+    if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) {
+      return { error: 'invalid_payout_amount', message: 'payoutAmount debe ser un número mayor o igual que 0' };
+    }
+    fields.payoutAmount = Math.round(n * 100) / 100;
+  }
+  if (b.notes !== undefined) {
+    if (b.notes !== null && typeof b.notes !== 'string') return { error: 'invalid_notes', message: 'Notas no válidas' };
+    const notes = b.notes || '';
+    if (notes.length > NOTES_MAX) return { error: 'invalid_notes', message: `Las notas no pueden superar ${NOTES_MAX} caracteres` };
+    fields.notes = notes;
+  }
+  return { fields };
+}
+
+/** En porcentaje, máximo 100 (con el tipo y el importe como quedarán). */
+function percentProblem(payoutType, payoutAmount) {
+  return payoutType === 'percent' && Number(payoutAmount) > 100
+    ? { error: 'invalid_payout_amount', message: 'En porcentaje, payoutAmount va de 0 a 100' }
+    : null;
+}
+
+/* ------------------------------------------------------------------ */
+
+router.get('/:clubId/promoters', ...clubAccess, async (req, res) => {
+  try {
+    const filter = { clubUserId: req.clubOwner.clubUserId };
+    if (req.query.active === 'true') filter.active = true;
+    else if (req.query.active === 'false') filter.active = false;
+    const list = await Promoter.find(filter).sort({ name: 1, _id: 1 }).collation({ locale: 'es', strength: 1 }).lean();
+    return res.json({ promoters: list.map(view) });
+  } catch (err) {
+    console.error('[GET promoters] error:', err?.message || err);
+    return fail(res, 500, 'server_error', 'Error obteniendo los promotores');
+  }
+});
+
+router.post('/:clubId/promoters', ...clubAccess, async (req, res) => {
+  try {
+    const { clubUserId, clubDoc } = req.clubOwner;
+    const body = req.body || {};
+    const r = readFields(body, { requireName: true });
+    if (r.error) return fail(res, 400, r.error, r.message);
+    const fields = r.fields;
+    const pp = percentProblem(fields.payoutType || 'none', fields.payoutAmount || 0);
+    if (pp) return fail(res, 400, pp.error, pp.message);
+
+    // Código: el enviado (validado) o uno generado desde el nombre
+    const givenCode = body.code !== undefined && body.code !== null && body.code !== '';
+    let code;
+    if (givenCode) {
+      code = normalizeCode(body.code);
+      if (!code) return fail(res, 400, 'invalid_code', 'El código debe tener de 3 a 16 letras (A-Z) o números, sin espacios');
+    }
+
+    const base = givenCode ? null : codeBaseFromName(fields.name);
+    const tried = new Set();
+    for (let attempt = 0; attempt < 5; attempt++) {
+      if (!givenCode) {
+        code = await generateFreeCode(clubUserId, base, tried);
+        if (!code) return fail(res, 409, 'code_taken', 'No se ha podido generar un código libre: indícalo tú');
+      }
+      try {
+        const doc = await Promoter.create({ clubUserId, clubDoc: clubDoc || null, ...fields, code });
+        return res.status(201).json({ promoter: view(doc.toObject()) });
+      } catch (e) {
+        if (e?.code !== 11000) throw e;
+        if (givenCode) return fail(res, 409, 'code_taken', 'Ese código ya lo usa otro promotor del club');
+        tried.add(code); // otro alta simultánea se lo quedó: siguiente
+      }
+    }
+    return fail(res, 409, 'code_taken', 'No se ha podido generar un código libre: indícalo tú');
+  } catch (err) {
+    if (err?.name === 'ValidationError') return fail(res, 400, 'invalid_promoter', err.message);
+    console.error('[POST promoters] error:', err?.message || err);
+    return fail(res, 500, 'server_error', 'Error creando el promotor');
+  }
+});
+
+router.patch('/:clubId/promoters/:promoterId', ...clubAccess, async (req, res) => {
+  try {
+    const { clubUserId } = req.clubOwner;
+    const promoterId = String(req.params.promoterId || '');
+    if (!HEX24.test(promoterId)) return fail(res, 404, 'promoter_not_found', 'Promotor no encontrado');
+
+    // Siempre del club resuelto: uno de otro club es 404 (no se revela que existe)
+    const current = await Promoter.findOne({ _id: promoterId, clubUserId }).lean();
+    if (!current) return fail(res, 404, 'promoter_not_found', 'Promotor no encontrado');
+
+    const body = req.body || {};
+    const r = readFields(body, { requireName: false });
+    if (r.error) return fail(res, 400, r.error, r.message);
+    const $set = { ...r.fields };
+
+    const pp = percentProblem($set.payoutType ?? current.payoutType, $set.payoutAmount ?? current.payoutAmount);
+    if (pp) return fail(res, 400, pp.error, pp.message);
+
+    if (body.code !== undefined) {
+      const code = normalizeCode(body.code);
+      if (!code) return fail(res, 400, 'invalid_code', 'El código debe tener de 3 a 16 letras (A-Z) o números, sin espacios');
+      if (code !== current.code) {
+        // Con entradas emitidas, el código ya está en circulación: no se cambia
+        const used = await Ticket.exists({ promoterId: current._id });
+        if (used) return fail(res, 409, 'code_locked', 'Este promotor ya tiene entradas: su código no se puede cambiar');
+        $set.code = code;
+      }
+    }
+
+    if (!Object.keys($set).length) return res.json({ promoter: view(current) });
+
+    try {
+      const updated = await Promoter.findOneAndUpdate({ _id: current._id, clubUserId }, { $set }, { new: true }).lean();
+      if (!updated) return fail(res, 404, 'promoter_not_found', 'Promotor no encontrado');
+      return res.json({ promoter: view(updated) });
+    } catch (e) {
+      if (e?.code === 11000) return fail(res, 409, 'code_taken', 'Ese código ya lo usa otro promotor del club');
+      throw e;
+    }
+  } catch (err) {
+    console.error('[PATCH promoters] error:', err?.message || err);
+    return fail(res, 500, 'server_error', 'Error editando el promotor');
+  }
+});
+
+module.exports = router;
+module.exports.attachClubOwner = attachClubOwner;
