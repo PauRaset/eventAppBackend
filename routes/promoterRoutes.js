@@ -17,6 +17,7 @@ const Ticket = require('../models/Ticket');
 const Event = require('../models/Event');
 const { PAYOUT_TYPES, PROMOTER_CODE_RE } = require('../models/Promoter');
 const { promoterStats } = require('../utils/guestList');
+const { ensurePublicSlug, ensureClubPublicSlugs, promoterPublicUrl } = require('../utils/promoterSlug');
 const { requireClubAccessByParam } = require('./clubRoutes');
 const { resolveClubOwner } = require('../utils/clubOwner');
 
@@ -57,6 +58,9 @@ function view(p) {
     name: p.name,
     phone: p.phone || '',
     code: p.code,
+    // Enlace público (nightvibe.life/p/<publicSlug>): no cambia al editar el code
+    publicSlug: p.publicSlug || null,
+    publicUrl: promoterPublicUrl(p.publicSlug),
     active: p.active !== false,
     payoutType: p.payoutType || 'none',
     payoutAmount: Number(p.payoutAmount || 0),
@@ -255,6 +259,8 @@ router.get('/:clubId/promoters/stats.csv', ...clubAccess, async (req, res) => {
 
 router.get('/:clubId/promoters', ...clubAccess, async (req, res) => {
   try {
+    // Promotores creados antes del enlace público: se les genera aquí
+    await ensureClubPublicSlugs(req.clubOwner.clubUserId);
     const filter = { clubUserId: req.clubOwner.clubUserId };
     if (req.query.active === 'true') filter.active = true;
     else if (req.query.active === 'false') filter.active = false;
@@ -293,7 +299,9 @@ router.post('/:clubId/promoters', ...clubAccess, async (req, res) => {
       }
       try {
         const doc = await Promoter.create({ clubUserId, clubDoc: clubDoc || null, ...fields, code });
-        return res.status(201).json({ promoter: view(doc.toObject()) });
+        const created = doc.toObject();
+        await ensurePublicSlug(created); // code si está libre en todos los clubs; si no, code + número
+        return res.status(201).json({ promoter: view(created) });
       } catch (e) {
         if (e?.code !== 11000) throw e;
         if (givenCode) return fail(res, 409, 'code_taken', 'Ese código ya lo usa otro promotor del club');
@@ -317,6 +325,7 @@ router.patch('/:clubId/promoters/:promoterId', ...clubAccess, async (req, res) =
     // Siempre del club resuelto: uno de otro club es 404 (no se revela que existe)
     const current = await Promoter.findOne({ _id: promoterId, clubUserId }).lean();
     if (!current) return fail(res, 404, 'promoter_not_found', 'Promotor no encontrado');
+    await ensurePublicSlug(current); // backfill; nunca se cambia uno ya fijado
 
     const body = req.body || {};
     const r = readFields(body, { requireName: false });
