@@ -530,6 +530,9 @@ async function promoterStats({ event, clubUserId }) {
 module.exports = {
   normalizeCode,
   eventStarted,
+  eventEnded,
+  exceptionFor,
+  promoterCapacity,
   checkGuestList,
   validateCode,
   joinGuestList,

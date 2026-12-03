@@ -1860,6 +1860,36 @@ router.get("/", optionalUserId, async (req, res) => {
   }
 });
 
+/**
+ * Tarjeta pública de un evento: el MISMO objeto que devuelve GET /api/events
+ * por evento (misma composición de helpers). La usa la página pública del
+ * promotor (routes/publicPromoterRoutes.js). `event`: documento lean con
+ * createdBy populado ("username phoneNumber profilePicture displayName").
+ */
+function formatEventCard(req, event) {
+  const photos = approvedOnly(event.photos)
+    .map((p) => toPhotoTileAbs(req, p, req.user?.id || null))
+    .filter(Boolean);
+
+  return {
+    ...event,
+    imageUrl: absUrlFromUpload(req, event.image),
+    ...accessInfo(event), // accessType + requiresTicket (la app no interpreta precios)
+    ...eventAvailability(event), // soldOut + spotsLeft (sin consultas extra)
+    ...publicGuestListField(event), // lista de promotores: solo la parte pública
+    photos,
+    createdBy: event.createdBy
+      ? {
+          ...sanitizePublicUser(event.createdBy), // username público, sin teléfono
+          profilePictureUrl: absUrlFromUpload(req, event.createdBy.profilePicture),
+        }
+      : null,
+    categories: Array.isArray(event.categories)
+      ? event.categories
+      : parseCategoriesMaybe(event.categories),
+  };
+}
+
 /* ------------------------------------------------------------------
    BUSCAR EVENTOS (público)
    GET /api/events/search?q=...
@@ -4772,3 +4802,6 @@ module.exports.ensureUserId = ensureUserId;
 module.exports.syncPromotionAfterAttend = syncPromotionAfterAttend;
 module.exports.promotionClubKeyForEvent = promotionClubKeyForEvent;
 module.exports.usableEmailForTickets = usableEmailForTickets;
+// Página pública del promotor (routes/publicPromoterRoutes.js)
+module.exports.formatEventCard = formatEventCard;
+module.exports.absUrlFromUpload = absUrlFromUpload;

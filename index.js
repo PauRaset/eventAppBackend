@@ -1181,6 +1181,7 @@ const pushRoutes = require("./routes/pushRoutes");
 const configRoutes = require("./routes/configRoutes"); // GET /api/config/public (edad mínima, términos)
 const promoterRoutes = require("./routes/promoterRoutes"); // /api/clubs/:clubId/promoters
 const guestListRoutes = require("./routes/guestListRoutes"); // /api/events/:id/guest-list-config
+const publicPromoterRoutes = require("./routes/publicPromoterRoutes"); // GET /api/public/promoters/:slug
 
 // Compat: clientes antiguos pueden llamar /start|/request|/requests
 // Normalizamos name -> clubName y reenviamos al router en /apply sin perder body
@@ -1213,6 +1214,7 @@ app.use("/search", searchRoutes);
 app.use("/api/registration", registrationRoutes); // <-- Y montado AQUÍ
 app.use("/api/clubs", clubRoutes);
 app.use("/api/clubs", promoterRoutes); // promotores del club (rutas nuevas, no pisan clubRoutes)
+app.use("/api/public", publicPromoterRoutes); // página pública del promotor (sin auth)
 app.use("/api/social", socialRoutes);
 app.use("/api/config", configRoutes);
 
