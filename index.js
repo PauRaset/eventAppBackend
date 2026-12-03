@@ -931,7 +931,7 @@ app.post("/api/checkin", checkinLimiter, async (req, res) => {
 
     // b) Existe la entrada
     const ticket = await Ticket.findOne({ serial })
-      .select("_id eventId orderId ticketTypeId serial status checkedInAt")
+      .select("_id eventId orderId ticketTypeId serial status checkedInAt channel promoterCode")
       .lean();
     if (!ticket) {
       await _logCheckin({ ticketId: null, eventId: scanEventId, clubId: scanClubId, result: "invalid" });
@@ -995,12 +995,19 @@ app.post("/api/checkin", checkinLimiter, async (req, res) => {
       }
     }
 
+    // Lista de promotores: solo campos nuevos en la respuesta, si la entrada los tiene
+    const listFields = {
+      ...(ticket.channel ? { channel: ticket.channel } : {}),
+      ...(ticket.promoterCode ? { promoterCode: ticket.promoterCode } : {}),
+    };
+
     const duplicateBody = (t) => ({
       ok: false,
       reason: "duplicate",
       serial: ticket.serial,
       checkedInAt: t?.checkedInAt || null,
       buyerName,
+      ...listFields,
     });
 
     // g) Ya usada
@@ -1052,6 +1059,7 @@ app.post("/api/checkin", checkinLimiter, async (req, res) => {
       buyerName,
       tierName: tier?.name || orderTierName || "",
       eventTitle,
+      ...listFields,
     });
   } catch (e) {
     console.error("❌ Error en /api/checkin:", e?.message || e);
