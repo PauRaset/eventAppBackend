@@ -32,6 +32,13 @@ const PromoterSchema = new Schema(
 
     active: { type: Boolean, default: true },
 
+    // Identificador del enlace público nightvibe.life/p/<publicSlug>. Único en
+    // TODOS los clubs (el code solo es único dentro del club). Se fija al crear
+    // (code, o code + número si ya existe) y NO cambia aunque se edite el code:
+    // los enlaces ya compartidos siguen valiendo. Sin default: ausente hasta
+    // que se genera (índice sparse).
+    publicSlug: { type: String, trim: true, uppercase: true },
+
     // Cómo se le paga: € por entrada escaneada, € fijos por noche, % o nada.
     payoutType: { type: String, enum: PAYOUT_TYPES, default: 'none' },
     // € en per_scan y fixed_night; % (0-100) en percent
@@ -43,6 +50,7 @@ const PromoterSchema = new Schema(
 );
 
 PromoterSchema.index({ clubUserId: 1, code: 1 }, { unique: true });
+PromoterSchema.index({ publicSlug: 1 }, { unique: true, sparse: true });
 
 // En porcentaje, como mucho 100
 PromoterSchema.pre('validate', function (next) {
