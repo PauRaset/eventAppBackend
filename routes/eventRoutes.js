@@ -2455,7 +2455,8 @@ router.get("/my-tickets/full", anyAuth, ensureUserId, async (req, res) => {
     const tickets = await Ticket.find({ $and: [viewerFilter, { status: { $ne: "cancelled" } }] })
       .select(
         "_id eventId orderId serial status issuedAt checkedInAt ticketTypeId ownerUserId email " +
-          "assignedToName assignedToPhone assignedToUserId assignedAt claimToken claimedAt"
+          "assignedToName assignedToPhone assignedToUserId assignedAt claimToken claimedAt " +
+          "channel promoterCode"
       )
       .lean();
     if (!tickets.length) return res.json([]);
@@ -2579,6 +2580,12 @@ router.get("/my-tickets/full", anyAuth, ensureUserId, async (req, res) => {
         // y la entrada no se haya usado en la puerta (DELETE /:id/reserve).
         canCancelReservation:
           isOwnerRole && !!ord?.freeReservation && ord.status === "paid" && t.status === "issued",
+        // Lista de promotores. Las de lista nunca son freeReservation, así que
+        // canCancelReservation es false: la baja es DELETE /:id/guest-list.
+        channel: t.channel === "list" ? "list" : "general",
+        promoterCode: t.promoterCode || null,
+        canLeaveList:
+          isOwnerRole && t.channel === "list" && t.status === "issued" && (startMs === null || startMs > now),
         club: clubName ? { name: clubName } : null,
         // amountEUR es el total de la orden (qty entradas), sin la comisión.
         // unitAmountEUR es el precio de ESTA entrada.
