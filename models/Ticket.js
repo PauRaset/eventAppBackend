@@ -31,7 +31,12 @@ const TicketSchema = new mongoose.Schema({
 
   // Cuando el acompañante abre el enlace / instala la app
   claimedAt:       { type: Date, default: null },
-  claimedByUserId: { type: String, default: null }
+  claimedByUserId: { type: String, default: null },
+
+  // Lista de promotores (models/Promoter.js). 'general' = entrada normal.
+  channel:      { type: String, enum: ['general', 'list'], default: 'general' },
+  promoterId:   { type: mongoose.Schema.Types.ObjectId, ref: 'Promoter', default: null, index: true },
+  promoterCode: { type: String, default: null }
 }, { timestamps: true });
 
 // "Mis entradas": búsquedas por propietario y por email del comprador

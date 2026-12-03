@@ -86,6 +86,12 @@ const OrderSchema = new mongoose.Schema(
     refUserId:    { type: String, default: null, index: true },
     shareChannel: { type: String, default: null, index: true },
 
+    /* -------- Lista de promotores (models/Promoter.js) -------- */
+    // 'general' = compra o reserva normal (todas las órdenes existentes)
+    channel:      { type: String, enum: ['general', 'list'], default: 'general' },
+    promoterId:   { type: mongoose.Schema.Types.ObjectId, ref: 'Promoter', default: null, index: true },
+    promoterCode: { type: String, default: null }, // copia del código al apuntarse
+
     sessionMetadata:  { type: Object, default: {} },
     paymentMethod:    { type: String, default: null },
   },
