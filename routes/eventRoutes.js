@@ -4748,3 +4748,10 @@ module.exports.syncReferralForEvent = syncReferralForEvent;
 module.exports.syncReferralMissions = syncReferralMissions;
 module.exports.syncAccumulatedMissions = syncAccumulatedMissions;
 module.exports.resolveMongoUserId = resolveMongoUserId;
+// Lista de promotores (routes/guestListRoutes.js y utils/guestList.js): misma
+// autenticación que /reserve y la misma sincronización de promociones que /attend
+module.exports.anyAuth = anyAuth;
+module.exports.ensureUserId = ensureUserId;
+module.exports.syncPromotionAfterAttend = syncPromotionAfterAttend;
+module.exports.promotionClubKeyForEvent = promotionClubKeyForEvent;
+module.exports.usableEmailForTickets = usableEmailForTickets;

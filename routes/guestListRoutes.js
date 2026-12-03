@@ -10,14 +10,24 @@
 // event.createdBy. guestList.promoters guarda solo EXCEPCIONES (deshabilitar
 // a alguno o darle otro cupo); los demás activos van con el cupo por defecto.
 //
-// Apuntarse, la baja y las estadísticas llegan en las fases 1B/1C.
+// Lado del usuario de la app (lógica en utils/guestList.js):
+//   GET    /api/events/:id/guest-list/validate?code=XXX
+//   POST   /api/events/:id/guest-list   { code }
+//   DELETE /api/events/:id/guest-list
+// Misma autenticación que /reserve (anyAuth + ensureUserId de eventRoutes, y
+// requireOnboarding para comprobar y apuntarse; darse de baja no lo exige,
+// como DELETE /reserve).
 const express = require('express');
+const rateLimit = require('express-rate-limit');
 
 const Event = require('../models/Event');
 const Promoter = require('../models/Promoter');
 const GuestListCounter = require('../models/GuestListCounter');
 const { anyAuthWithId } = require('../middlewares/authMiddleware');
-const { sessionUser } = require('../middlewares/requireOnboarding');
+const requireOnboarding = require('../middlewares/requireOnboarding');
+const { sessionUser } = requireOnboarding;
+const eventRoutes = require('./eventRoutes');
+const { validateCode, joinGuestList, leaveGuestList } = require('../utils/guestList');
 
 const router = express.Router();
 
@@ -261,6 +271,62 @@ router.put('/:id/guest-list-config', anyAuthWithId, async (req, res) => {
   } catch (err) {
     console.error('[PUT guest-list-config] error:', err?.message || err);
     return fail(res, 500, 'server_error', 'Error guardando la lista');
+  }
+});
+
+/* -------------------- Lado de la app: apuntarse / baja -------------------- */
+
+const rateLimited = (_req, res) =>
+  res.status(429).json({ error: 'rate_limited', message: 'Demasiados intentos seguidos, espera un momento' });
+
+// Compartidos por validate, POST y DELETE (van DESPUÉS de la autenticación).
+// Por usuario: probar códigos a ciegas. Por IP: muchas cuentas desde el mismo
+// sitio; más alto porque en la puerta de un local mucha gente comparte la wifi.
+const userLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: Number(process.env.GUEST_LIST_RATE_LIMIT_USER) || 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `guestlist:u:${req.user.id}`,
+  handler: rateLimited,
+});
+const ipLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: Number(process.env.GUEST_LIST_RATE_LIMIT_IP) || 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `guestlist:ip:${rateLimit.ipKeyGenerator ? rateLimit.ipKeyGenerator(req.ip) : req.ip}`,
+  handler: rateLimited,
+});
+
+const userAuth = [eventRoutes.anyAuth, eventRoutes.ensureUserId];
+const send = (res, r) => res.status(r.status).json(r.body);
+
+router.get('/:id/guest-list/validate', ...userAuth, requireOnboarding, userLimiter, ipLimiter, async (req, res) => {
+  try {
+    return send(res, await validateCode({ eventId: req.params.id, userId: req.user.id, rawCode: req.query.code }));
+  } catch (err) {
+    console.error('[GET guest-list/validate] error:', err?.message || err);
+    return fail(res, 500, 'server_error', 'Error comprobando el código');
+  }
+});
+
+router.post('/:id/guest-list', ...userAuth, requireOnboarding, userLimiter, ipLimiter, async (req, res) => {
+  try {
+    const rawCode = req.body && typeof req.body === 'object' ? req.body.code : undefined;
+    return send(res, await joinGuestList({ eventId: req.params.id, userId: req.user.id, rawCode }));
+  } catch (err) {
+    console.error('[POST guest-list] error:', err?.message || err);
+    return fail(res, 500, 'server_error', 'Error apuntándote a la lista');
+  }
+});
+
+router.delete('/:id/guest-list', ...userAuth, userLimiter, ipLimiter, async (req, res) => {
+  try {
+    return send(res, await leaveGuestList({ eventId: req.params.id, userId: req.user.id }));
+  } catch (err) {
+    console.error('[DELETE guest-list] error:', err?.message || err);
+    return fail(res, 500, 'server_error', 'Error saliendo de la lista');
   }
 });
 
