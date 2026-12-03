@@ -2396,7 +2396,7 @@ async function loadOwnTicketForAssignment(req, logTag) {
   }
 
   const ticket = await Ticket.findById(ticketId)
-    .select("_id eventId status ownerUserId email claimToken assignedToUserId")
+    .select("_id eventId status ownerUserId email claimToken assignedToUserId channel")
     .lean();
   if (!ticket) {
     return { status: 404, body: { error: "not_found", message: "Entrada no encontrada" } };
@@ -2586,6 +2586,10 @@ router.get("/my-tickets/full", anyAuth, ensureUserId, async (req, res) => {
         promoterCode: t.promoterCode || null,
         canLeaveList:
           isOwnerRole && t.channel === "list" && t.status === "issued" && (startMs === null || startMs > now),
+        // Campo NUEVO: hoy la app decide el botón "Asignar a alguien" con
+        // freeReservation; canAssign añade además las plazas de lista (personales).
+        canAssign:
+          isOwnerRole && state === "activa" && !assignmentView(t) && !ord?.freeReservation && t.channel !== "list",
         club: clubName ? { name: clubName } : null,
         // amountEUR es el total de la orden (qty entradas), sin la comisión.
         // unitAmountEUR es el precio de ESTA entrada.
@@ -2775,6 +2779,9 @@ router.post("/my-tickets/:ticketId/assign", anyAuth, ensureUserId, assignLimiter
     const loaded = await loadOwnTicketForAssignment(req, "POST /events/my-tickets/:ticketId/assign");
     if (!loaded.ticket) return res.status(loaded.status).json(loaded.body);
     const { ticket } = loaded;
+    if (ticket.channel === "list") {
+      return res.status(400).json({ error: "guest_list_not_transferable", message: "Las plazas de lista son personales" });
+    }
 
     if (ticket.status === "refunded") {
       return res.status(409).json({ error: "refunded", message: "Esta entrada está reembolsada" });
@@ -2897,8 +2904,11 @@ ticketClaimRouter.get("/claim/:claimToken", claimLimiter, async (req, res) => {
     if (!/^[A-Za-z0-9_-]{16,64}$/.test(claimToken)) return notFound();
 
     const ticket = await Ticket.findOne({ claimToken })
-      .select("_id serial status eventId orderId ticketTypeId assignedToName claimedAt")
+      .select("_id serial status eventId orderId ticketTypeId assignedToName claimedAt channel")
       .lean();
+    if (ticket && ticket.channel === "list") {
+      return res.status(400).json({ error: "guest_list_not_transferable", message: "Las plazas de lista son personales" });
+    }
     // Reembolsada: mismo 404, sin dar detalles
     if (!ticket || ticket.status === "refunded" || ticket.status === "cancelled" || !ticket.serial) return notFound();
 
