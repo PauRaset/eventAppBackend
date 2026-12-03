@@ -129,6 +129,17 @@ OrderSchema.index(
   { eventId: 1, userId: 1 },
   { unique: true, partialFilterExpression: { freeReservation: true, status: 'paid' } }
 );
+// Una sola plaza de lista de promotores ACTIVA por persona y evento (dos
+// peticiones a la vez: la segunda choca aquí). Al darse de baja (status
+// 'cancelled') deja de contar y puede volver a apuntarse.
+OrderSchema.index(
+  { eventId: 1, userId: 1 },
+  {
+    unique: true,
+    name: 'eventId_1_userId_1_guest_list',
+    partialFilterExpression: { channel: 'list', status: 'paid' },
+  }
+);
 OrderSchema.index({ clubId: 1, eventId: 1, status: 1, refUserId: 1, createdAt: -1 });
 
 module.exports = mongoose.model('Order', OrderSchema);
