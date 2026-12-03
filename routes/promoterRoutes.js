@@ -3,6 +3,8 @@
 //   GET   /api/clubs/:clubId/promoters[?active=true|false]
 //   POST  /api/clubs/:clubId/promoters
 //   PATCH /api/clubs/:clubId/promoters/:promoterId
+//   GET   /api/clubs/:clubId/promoters/stats?eventId=XXX      (JSON)
+//   GET   /api/clubs/:clubId/promoters/stats.csv?eventId=XXX  (";" + BOM UTF-8)
 // No hay DELETE: se desactivan con active: false.
 //
 // Acceso: requireClubAccessByParam (el mismo del resto del panel): dueño o
@@ -12,7 +14,9 @@ const express = require('express');
 
 const Promoter = require('../models/Promoter');
 const Ticket = require('../models/Ticket');
+const Event = require('../models/Event');
 const { PAYOUT_TYPES, PROMOTER_CODE_RE } = require('../models/Promoter');
+const { promoterStats } = require('../utils/guestList');
 const { requireClubAccessByParam } = require('./clubRoutes');
 const { resolveClubOwner } = require('../utils/clubOwner');
 
@@ -160,6 +164,94 @@ function percentProblem(payoutType, payoutAmount) {
 }
 
 /* ------------------------------------------------------------------ */
+
+/* --------------------------- Estadísticas --------------------------- */
+
+/** Evento de ?eventId que pertenece al club resuelto (createdBy = clubUserId). */
+async function loadClubEvent(req) {
+  const eventId = String(req.query.eventId || '');
+  if (!HEX24.test(eventId)) return { status: 400, error: 'invalid_event', message: 'Falta un eventId válido' };
+  const event = await Event.findOne({ _id: eventId, createdBy: req.clubOwner.clubUserId })
+    .select('_id title startAt date guestList')
+    .lean();
+  if (!event) return { status: 404, error: 'event_not_found', message: 'Evento no encontrado en este club' };
+  return { event };
+}
+
+const PAYOUT_LABEL = { per_scan: 'Por escaneo', fixed_night: 'Fijo por noche', percent: 'Porcentaje', none: 'Sin pago' };
+
+/** Celda CSV con ";": entrecomillada si hace falta y sin fórmulas (=, +, -, @). */
+function csvCell(v) {
+  if (v === null || v === undefined) return '';
+  let s = String(v);
+  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  return /[";\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+const csvNum = (n) => (n === null || n === undefined ? '' : String(n).replace('.', ',')); // Excel en español
+
+function fileSlug(s) {
+  return String(s || 'evento')
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/[^a-zA-Z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .toLowerCase()
+    .slice(0, 60) || 'evento';
+}
+
+function statsToCsv(stats) {
+  const lines = [
+    ['Promotor', 'Código', 'Activo', 'Tipo de pago', 'Importe', 'Apuntados', 'Escaneados', '% escaneados', 'A pagar (EUR)'],
+  ];
+  for (const r of stats.rows) {
+    lines.push([
+      csvCell(r.name),
+      csvCell(r.code),
+      r.active ? 'Sí' : 'No',
+      PAYOUT_LABEL[r.payoutType] || r.payoutType,
+      csvNum(r.payoutAmount),
+      r.signedUp,
+      r.scanned,
+      csvNum(r.pct),
+      csvNum(r.payoutEUR),
+    ]);
+  }
+  const t = stats.totals;
+  lines.push([]);
+  lines.push(['Total lista', '', '', '', '', t.list.signedUp, t.list.scanned, csvNum(t.list.pct), csvNum(t.list.payoutEUR)]);
+  lines.push(['Entradas generales', '', '', '', '', t.general.issued, t.general.scanned, '', '']);
+  return '﻿' + lines.map((l) => l.join(';')).join('\r\n') + '\r\n';
+}
+
+router.get('/:clubId/promoters/stats', ...clubAccess, async (req, res) => {
+  try {
+    const r = await loadClubEvent(req);
+    if (r.error) return fail(res, r.status, r.error, r.message);
+    return res.json(await promoterStats({ event: r.event, clubUserId: req.clubOwner.clubUserId }));
+  } catch (err) {
+    console.error('[GET promoters/stats] error:', err?.message || err);
+    return fail(res, 500, 'server_error', 'Error obteniendo las estadísticas');
+  }
+});
+
+router.get('/:clubId/promoters/stats.csv', ...clubAccess, async (req, res) => {
+  try {
+    const r = await loadClubEvent(req);
+    if (r.error) return fail(res, r.status, r.error, r.message);
+    const stats = await promoterStats({ event: r.event, clubUserId: req.clubOwner.clubUserId });
+    const start = stats.event.startAt ? new Date(stats.event.startAt) : null;
+    const day = start && !Number.isNaN(start.getTime()) ? start.toISOString().slice(0, 10) : 'sin-fecha';
+    const filename = `lista-promotores_${fileSlug(stats.event.title)}_${day}.csv`;
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(filename)}`);
+    return res.send(statsToCsv(stats));
+  } catch (err) {
+    console.error('[GET promoters/stats.csv] error:', err?.message || err);
+    return fail(res, 500, 'server_error', 'Error generando el CSV');
+  }
+});
+
+/* ------------------------------- CRUD ------------------------------- */
 
 router.get('/:clubId/promoters', ...clubAccess, async (req, res) => {
   try {
