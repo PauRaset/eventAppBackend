@@ -357,6 +357,14 @@ router.post('/orders/:orderId/refund', anyAuthWithId, refundLimiter, async (req,
     const order = await Order.findById(orderId);
     if (!order) return res.status(404).json({ error: 'order_not_found' });
 
+    // Plaza de lista de promotores gratuita: no hay pago (la baja es desde la app)
+    if (order.channel === 'list' && Number(order.amountEUR || 0) === 0) {
+      return res.status(400).json({
+        error: 'guest_list_not_refundable',
+        message: 'Es una plaza de lista gratuita: no hay pago que reembolsar',
+      });
+    }
+
     if (!(await canManageOrderClub(req, order))) {
       console.warn('[refund] DENEGADO', { by: req.user?.id || null, orderId, clubId: order.clubId || null, ip: req.ip });
       return res.status(403).json({ error: 'forbidden', message: 'No puedes reembolsar órdenes de este club' });
