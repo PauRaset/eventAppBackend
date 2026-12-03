@@ -7,6 +7,7 @@ const User = require("../models/User");
 const Event = require("../models/Event"); // <- para /me/attending
 const { accessInfo } = require("../utils/accessType");
 const { eventAvailability } = require("../utils/stock");
+const { publicGuestListField } = require("../utils/publicGuestList");
 const multer = require("../uploads/multerConfig"); // si lo usas así
 const authController = require("../controllers/authController");
 const {
@@ -490,6 +491,7 @@ router.get("/me/attending", anyAuth, ensureUserId, async (req, res) => {
       createdBy: sanitizePublicUser(ev.createdBy), // username público, sin teléfono
       ...accessInfo(ev), // accessType + requiresTicket: qué botón mostrar sin pedir el detalle
       ...eventAvailability(ev), // soldOut + spotsLeft (sin consultas extra)
+      ...publicGuestListField(ev), // lista de promotores: solo la parte pública
       categories: Array.isArray(ev.categories)
         ? ev.categories
         : typeof ev.categories === "string"
@@ -525,6 +527,7 @@ router.get("/users/me/attending", anyAuth, ensureUserId, async (req, res) => {
       createdBy: sanitizePublicUser(ev.createdBy), // username público, sin teléfono
       ...accessInfo(ev), // accessType + requiresTicket: qué botón mostrar sin pedir el detalle
       ...eventAvailability(ev), // soldOut + spotsLeft (sin consultas extra)
+      ...publicGuestListField(ev), // lista de promotores: solo la parte pública
       categories: Array.isArray(ev.categories)
         ? ev.categories
         : typeof ev.categories === "string"

@@ -42,6 +42,7 @@ const {
   capacityRemaining,
   eventAvailability,
 } = require("../utils/stock");
+const { publicGuestListField } = require("../utils/publicGuestList");
 
 /**
  * accessType a guardar al crear/editar un evento, con precio y tandas FINALES.
@@ -1796,6 +1797,7 @@ router.get("/mine", anyAuth, ensureUserId, async (req, res) => {
         imageUrl: absUrlFromUpload(req, event.image),
         ...accessInfo(event), // accessType + requiresTicket (la app no interpreta precios)
         ...eventAvailability(event), // soldOut + spotsLeft (sin consultas extra)
+        ...publicGuestListField(event), // lista de promotores: solo la parte pública
         photos,
         createdBy: event.createdBy
           ? {
@@ -1837,6 +1839,7 @@ router.get("/", optionalUserId, async (req, res) => {
         imageUrl: absUrlFromUpload(req, event.image),
         ...accessInfo(event), // accessType + requiresTicket (la app no interpreta precios)
         ...eventAvailability(event), // soldOut + spotsLeft (sin consultas extra)
+        ...publicGuestListField(event), // lista de promotores: solo la parte pública
         photos,
         createdBy: event.createdBy
           ? {
@@ -1904,6 +1907,7 @@ router.get("/search", optionalUserId, async (req, res) => {
         imageUrl: absUrlFromUpload(req, event.image),
         ...accessInfo(event), // accessType + requiresTicket (la app no interpreta precios)
         ...eventAvailability(event), // soldOut + spotsLeft (sin consultas extra)
+        ...publicGuestListField(event), // lista de promotores: solo la parte pública
         photos,
         createdBy: event.createdBy
           ? {
@@ -3235,6 +3239,7 @@ router.get("/:id", optionalUserId, async (req, res) => {
       imageUrl: absUrlFromUpload(req, obj.image),
       ...accessInfo(obj), // accessType + requiresTicket (la app no interpreta precios)
       ...eventAvailability(obj), // soldOut + spotsLeft (sin consultas extra)
+      ...publicGuestListField(obj), // lista de promotores: solo la parte pública
       photos: approvedOnly(obj.photos).map((p) => toPhotoTileAbs(req, p, req.user?.id || null)).filter(Boolean),
       createdBy: obj.createdBy
         ? {
@@ -4662,6 +4667,7 @@ async function updateEventHandler(req, res) {
       imageUrl: absUrlFromUpload(req, updated.image),
       ...accessInfo(updated), // accessType + requiresTicket (la app no interpreta precios)
       ...eventAvailability(updated), // soldOut + spotsLeft (sin consultas extra)
+      ...publicGuestListField(updated), // lista de promotores: solo la parte pública
       photos: approvedOnly(updated.photos).map((p) => toPhotoTileAbs(req, p, req.user?.id || null)).filter(Boolean),
       createdBy: updated.createdBy
         ? {
