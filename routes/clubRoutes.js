@@ -33,7 +33,9 @@ function ordersToCsv(orders = []) {
     'order_id','created_at','status',
     'club_id','event_id',
     'buyer_email',
-    'item_name','qty','unit_amount_cents','currency','line_total_cents'
+    'item_name','qty','unit_amount_cents','currency','line_total_cents',
+    // Lista de promotores: columnas añadidas AL FINAL (las anteriores no se mueven)
+    'channel','promoter_code'
   ];
   const rows = [headers.join(',')];
 
@@ -43,6 +45,8 @@ function ordersToCsv(orders = []) {
     const clubId = o.clubId || '';
     const eventId = o.eventId || '';
     const status = o.status || '';
+    const channel = o.channel || 'general';
+    const promoterCode = o.promoterCode || '';
 
     if (Array.isArray(o.items) && o.items.length) {
       for (const it of o.items) {
@@ -64,6 +68,8 @@ function ordersToCsv(orders = []) {
           csvEscape(unit),
           csvEscape(curr),
           csvEscape(lineTotal),
+          csvEscape(channel),
+          csvEscape(promoterCode),
         ].join(','));
       }
     } else {
@@ -74,7 +80,9 @@ function ordersToCsv(orders = []) {
         csvEscape(clubId),
         csvEscape(eventId),
         csvEscape(email),
-        '', '', '', '', ''
+        '', '', '', '', '',
+        csvEscape(channel),
+        csvEscape(promoterCode),
       ].join(','));
     }
   }
@@ -232,7 +240,9 @@ router.get('/:id/orders', requireClubOwnerOrManager, async (req, res) => {
       }
     }
 
-    res.json({ count: orders.length, totalCents, totalTickets, orders });
+    // channel/promoterCode también en órdenes anteriores a la lista de promotores
+    const rows = orders.map((o) => ({ ...o, channel: o.channel || 'general', promoterCode: o.promoterCode || null }));
+    res.json({ count: orders.length, totalCents, totalTickets, orders: rows });
   } catch (e) {
     console.error('GET /clubs/:id/orders error:', e);
     res.status(500).json({ error: 'server_error' });
