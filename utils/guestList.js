@@ -22,6 +22,7 @@ const GuestListCounter = require('../models/GuestListCounter');
 const { PROMOTER_CODE_RE } = require('../models/Promoter');
 const { sellStockDirect, releaseSoldStock, capacityRemaining } = require('./stock');
 const { issueTicketsForOrder, sendOrderTicketsEmail } = require('./ticketIssuing');
+const { publicDisplayName } = require('./publicName');
 
 const HEX24 = /^[a-fA-F0-9]{24}$/;
 // Sin endAt, un evento termina 12 h después de empezar (como /reserve y el check-in)
@@ -51,6 +52,7 @@ const ERR = {
   full: () => fail(409, 'list_full', 'La lista está completa'),
   notInList: () => fail(404, 'not_in_list', 'No estás apuntado en la lista de este evento'),
   used: () => fail(409, 'already_used', 'Esta entrada ya se ha usado en la puerta'),
+  started: () => fail(409, 'event_started', 'El evento ya ha empezado: ya no puedes salir de la lista'),
 };
 
 /** "  marc " -> "MARC"; '' si no tiene formato de código. */
@@ -177,7 +179,9 @@ async function validateCode({ eventId, userId, rawCode }) {
  *  3. entrada con QR (issueTicketsForOrder) y email en segundo plano
  */
 async function joinGuestList({ eventId, userId, rawCode }) {
-  const user = await User.findById(userId).select('_id email firebaseUid').lean();
+  const user = await User.findById(userId)
+    .select('_id email firebaseUid username displayName entityName entName phoneNumber')
+    .lean();
   if (!user) return fail(401, 'unauthorized', 'Usuario no encontrado');
 
   const c = await checkGuestList({ eventId, user, rawCode });
@@ -261,6 +265,9 @@ async function joinGuestList({ eventId, userId, rawCode }) {
       promoterCode: promoter.code,
       freeReservation: false,
       userId: String(user._id),
+      // Nombre para el portero en el check-in: nombre visible o @usuario,
+      // nunca uno sacado del teléfono (publicDisplayName)
+      buyerName: publicDisplayName(user),
       eventId: String(evId),
       clubId: event.club ? String(event.club) : event.clubId || null,
       qty: 1,
@@ -369,6 +376,10 @@ async function leaveGuestList({ eventId, userId }) {
 
   const order = await Order.findOne({ eventId: id, userId: String(userId), channel: 'list', status: 'paid' }).lean();
   if (!order) return ERR.notInList();
+
+  // Con el evento empezado ya no hay baja (la plaza cuenta para la noche)
+  const evDates = await Event.findById(id).select('startAt date').lean();
+  if (eventStarted(evDates)) return ERR.started();
 
   // Entrada issued -> cancelled de forma atómica (si ya se escaneó, no se toca)
   const now = new Date();
