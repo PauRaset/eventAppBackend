@@ -139,6 +139,40 @@ const ticketTierSchema = new mongoose.Schema(
 );
 
 /**
+ * Lista de promotores del evento (models/Promoter.js). Subdocumento SIN valor
+ * por defecto: los eventos que nunca la configuran no tienen el campo y se
+ * comportan exactamente igual que antes. Solo se escribe desde
+ * PUT /api/events/:id/guest-list-config (routes/guestListRoutes.js), con $set
+ * sobre sus subcampos; el PUT/POST general del evento la ignora.
+ */
+const guestListPromoterSchema = new mongoose.Schema(
+  {
+    promoterId: { type: mongoose.Schema.Types.ObjectId, ref: "Promoter", required: true },
+    enabled: { type: Boolean, default: true },
+    // null = usa guestList.perPromoterCapacity
+    capacity: { type: Number, default: null, min: 0 },
+  },
+  { _id: false }
+);
+
+const guestListSchema = new mongoose.Schema(
+  {
+    enabled: { type: Boolean, default: false },
+    mode: { type: String, enum: ["free", "reduced"], default: "free" },
+    priceEUR: { type: Number, default: 0, min: 0 },
+    closesAt: { type: Date, default: null },
+    capacity: { type: Number, default: 0, min: 0 },            // 0 = sin límite propio
+    perPromoterCapacity: { type: Number, default: 0, min: 0 }, // 0 = sin límite
+    consumesEventCapacity: { type: Boolean, default: true },
+    signedUp: { type: Number, default: 0, min: 0 },            // SOLO lo escribe el servidor
+    // Solo EXCEPCIONES: un promotor activo del club que no esté aquí está
+    // habilitado y con el cupo por defecto.
+    promoters: { type: [guestListPromoterSchema], default: [] },
+  },
+  { _id: false }
+);
+
+/**
  * Schema de eventos con compatibilidad hacia atrás:
  * - startAt / endAt (fechas normalizadas) y "date" legacy.
  * - photos con sub-schema moderable (legacy compatible via pre-save).
@@ -264,6 +298,10 @@ const eventSchema = new mongoose.Schema(
     // Texto corto opcional del evento, útil si más adelante se presenta también
     // con formato tipo publicación/red social.
     caption: { type: String, default: "" },
+
+    // Lista de promotores (ver guestListSchema arriba). Sin default: ausente
+    // en todos los eventos hasta que el club la configura.
+    guestList: { type: guestListSchema, default: undefined },
   },
   {
     timestamps: true,
