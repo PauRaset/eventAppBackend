@@ -1629,6 +1629,7 @@ function shapePublicUser(req, u) {
 ------------------------------------------------------------------- */
 router.post("/", anyAuth, ensureUserId, upload.single("image"), async (req, res) => {
   try {
+    stripGuestListKeys(req.body); // la lista se configura aparte (guest-list-config)
     const {
       title,
       description,
@@ -4445,9 +4446,20 @@ router.post("/:id/attend", anyAuth, ensureUserId, requireOnboardingToAttend, asy
    🚀 UPDATE + IMAGEN PRINCIPAL
 ================================================================== */
 
+// Lista de promotores: solo se escribe desde PUT /api/events/:id/guest-list-config
+// (routes/guestListRoutes.js). Se quita del body general: "guestList" y
+// cualquier clave con punto que empiece por "guestList.".
+function stripGuestListKeys(body) {
+  if (!body || typeof body !== "object") return body;
+  for (const k of Object.keys(body)) {
+    if (k === "guestList" || k.startsWith("guestList.")) delete body[k];
+  }
+  return body;
+}
+
 // Helpers para update
 function sanitizeUpdate(payload) {
-  const clean = { ...payload };
+  const clean = stripGuestListKeys({ ...payload });
   [
     "_id",
     "id",
