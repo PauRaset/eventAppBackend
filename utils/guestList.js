@@ -538,4 +538,6 @@ module.exports = {
   joinGuestList,
   leaveGuestList,
   promoterStats,
+  // Reembolsos (utils/orderRefund.js): quitar la asistencia sin pasar por /attend
+  removeAttendance,
 };
