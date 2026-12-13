@@ -43,6 +43,18 @@ const {
   eventAvailability,
 } = require("../utils/stock");
 const { publicGuestListField } = require("../utils/publicGuestList");
+const { resolveFeeConfig, computeFeeCents, eurToCents, centsToEur } = require("../utils/platformFee");
+
+/**
+ * Comisión y total de UNA entrada de este precio (utils/platformFee.js, el
+ * mismo cálculo que payments.js manda a Stripe): { feeEUR, totalEUR }.
+ */
+function tierFeeFields(priceEUR, feeCfg) {
+  const priceCents = eurToCents(priceEUR);
+  const safePrice = Number.isFinite(priceCents) && priceCents > 0 ? priceCents : 0;
+  const feeCents = computeFeeCents(safePrice, feeCfg);
+  return { feeEUR: centsToEur(feeCents), totalEUR: centsToEur(safePrice + feeCents) };
+}
 
 /**
  * accessType a guardar al crear/editar un evento, con precio y tandas FINALES.
@@ -3044,11 +3056,8 @@ router.get("/:id/tiers", optionalUserId, async (req, res) => {
 
     if (!event) return res.status(404).json({ message: "Evento no encontrado" });
 
-    // El mismo cálculo de comisión que payments.js
-    const platformFeeEUR =
-      event.platformFeeEUR != null && event.platformFeeEUR !== ""
-        ? Number(event.platformFeeEUR)
-        : 1.5;
+    // El mismo cálculo de comisión que payments.js (por entrada, según el precio)
+    const feeCfg = resolveFeeConfig({ event });
 
     const activeTiers = (event.ticketTiers || []).filter((t) => t.active !== false);
     const hasTiers = activeTiers.length > 0;
@@ -3079,6 +3088,7 @@ router.get("/:id/tiers", optionalUserId, async (req, res) => {
           name:        tier.name,
           description: tier.description || "",
           priceEUR:    tier.priceEUR,
+          ...tierFeeFields(tier.priceEUR, feeCfg), // feeEUR + totalEUR (precio + comisión)
           remaining,
           soldOut,
           isNext,
@@ -3097,6 +3107,7 @@ router.get("/:id/tiers", optionalUserId, async (req, res) => {
           name:        "Entrada",
           description: "",
           priceEUR:    event.price || 0,
+          ...tierFeeFields(event.price || 0, feeCfg), // feeEUR + totalEUR
           remaining,
           soldOut,
           isNext:      !soldOut,
@@ -3104,6 +3115,12 @@ router.get("/:id/tiers", optionalUserId, async (req, res) => {
         },
       ];
     }
+
+    // Compatibilidad (apps que calculan platformFeeEUR × qty): la comisión de la
+    // tanda que la app selecciona por defecto (la primera con isNext; si no hay,
+    // la primera de la lista).
+    const defaultTier = tiers.find((t) => t.isNext) || tiers[0] || null;
+    const platformFeeEUR = defaultTier ? defaultTier.feeEUR : 0;
 
     return res.json({
       eventId:       String(event._id),
@@ -3142,6 +3159,7 @@ router.get("/:id/tiers/admin", anyAuth, ensureUserId, async (req, res) => {
       return res.status(403).json({ message: "No tienes permiso para ver este evento" });
     }
 
+    const feeCfg = resolveFeeConfig({ event }); // mismo cálculo que payments.js
     const tiers = [...(event.ticketTiers || [])]
       .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
       .map((t) => {
@@ -3153,6 +3171,7 @@ router.get("/:id/tiers/admin", anyAuth, ensureUserId, async (req, res) => {
           name:        t.name,
           description: t.description || "",
           priceEUR:    t.priceEUR,
+          ...tierFeeFields(t.priceEUR, feeCfg), // feeEUR + totalEUR (lo que paga el comprador)
           quantity:    t.quantity,
           sold,
           reserved,
@@ -3173,10 +3192,13 @@ router.get("/:id/tiers/admin", anyAuth, ensureUserId, async (req, res) => {
       ticketsSold:     event.ticketsSold || 0,
       ticketsReserved: event.ticketsReserved || 0,
       currency:        event.currency || "eur",
-      platformFeeEUR:
-        event.platformFeeEUR != null && event.platformFeeEUR !== ""
-          ? Number(event.platformFeeEUR)
-          : 1.5,
+      // Compatibilidad: comisión de la primera tanda activa con plazas (o de la
+      // primera); sin tandas, la del precio del evento. Por tanda: tiers[].feeEUR.
+      platformFeeEUR: (() => {
+        const def =
+          tiers.find((t) => t.active && (t.remaining === null || t.remaining > 0)) || tiers[0] || null;
+        return def ? def.feeEUR : tierFeeFields(event.price || 0, feeCfg).feeEUR;
+      })(),
     });
   } catch (err) {
     console.error("[GET /events/:id/tiers/admin] error:", err);
