@@ -185,6 +185,11 @@ router2.post('/', express2.raw({ type: 'application/json' }), async (req, res) =
         order.shareChannel = shareChannel || order.shareChannel || null;
         order.refUserId = refUserId || order.refUserId || null;
 
+        // Importe cobrado por Stripe y descuento (cupones desactivados: 0)
+        if (typeof session.amount_total === 'number') order.amountTotalCents = session.amount_total;
+        order.discountCents =
+          typeof session.total_details?.amount_discount === 'number' ? session.total_details.amount_discount : 0;
+
         await order.save();
       }
 
