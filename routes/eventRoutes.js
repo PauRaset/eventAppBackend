@@ -1632,6 +1632,9 @@ router.post("/", anyAuth, ensureUserId, upload.single("image"), async (req, res)
   try {
     stripGuestListKeys(req.body); // la lista se configura aparte (guest-list-config)
     stripOperatorKeys(req.body, "POST /events");
+    // La comisión de NightVibe nunca la fija el club (utils/platformFee.js).
+    // Este handler ya solo lee campos concretos; se quita por si eso cambia.
+    if (req.body && typeof req.body === "object") delete req.body.platformFeeEUR;
     const {
       title,
       description,
@@ -4540,6 +4543,12 @@ function sanitizeUpdate(payload) {
     "ticketsReserved",
     // Identidad del QR del evento
     "qrToken",
+    // Comisión de NightVibe: la fija utils/platformFee.js, nunca el club.
+    // club/clubId: a qué club (y cuenta de Stripe) va el dinero; el portal no
+    // los envía y se rellenan solos más abajo si faltan.
+    "platformFeeEUR",
+    "club",
+    "clubId",
     // Resultado de la geocodificación: se recalcula más abajo con applyGeo
     "location",
     "geoStatus",
