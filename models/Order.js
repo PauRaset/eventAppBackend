@@ -40,6 +40,18 @@ const OrderSchema = new mongoose.Schema(
     subtotalCents:       { type: Number, default: 0 },
     applicationFeeCents: { type: Number, default: 0 },
     destinationAccount:  { type: String, default: null },
+    // Comisión usada al crear la orden (utils/platformFee.js): fijo y % por entrada.
+    // null en órdenes anteriores al modelo de comisiones y en las gratuitas.
+    feeConfig: {
+      type: new mongoose.Schema(
+        { fixedCents: { type: Number }, percentBps: { type: Number } },
+        { _id: false }
+      ),
+      default: null,
+    },
+    // Lo que Stripe cobró de verdad (webhook checkout.session.completed)
+    amountTotalCents: { type: Number, default: null },
+    discountCents:    { type: Number, default: null },
 
     /* -------- Estados -------- */
     status: {
