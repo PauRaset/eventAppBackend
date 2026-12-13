@@ -8,6 +8,9 @@ const User = require('../models/User');
 const { reserveStock, releaseStock, sweepExpiredReservations } = require('../utils/stock');
 const { accessTypeOf } = require('../utils/accessType');
 const { publicDisplayName } = require('../utils/publicName'); // nombres públicos, nunca del teléfono
+// Comisión de NightVibe por entrada (0,30 € + 5 % por defecto). Única fuente:
+// Event.platformFeeEUR ya no se usa para cobrar.
+const { resolveFeeConfig, computeFeeCents, feeForPriceEUR, feeConfigSnapshot } = require('../utils/platformFee');
 
 // Respuesta para eventos gratuitos en las rutas de compra (Stripe no admite 0 €).
 //  free_limited: la plaza se reserva gratis desde la app (POST /api/events/:id/reserve) -> 400
@@ -541,9 +544,9 @@ function directPurchaseState(event) {
   };
 }
 
-function platformFeeFor(event) {
-  const v = parsePrice(event.platformFeeEUR);
-  return v !== null ? Math.max(0, v) : 1.5;
+/** Comisión (EUR) de UNA entrada de este precio en este evento (utils/platformFee.js). */
+function platformFeeFor(event, priceEUR) {
+  return feeForPriceEUR(priceEUR, resolveFeeConfig({ event })).feeEUR;
 }
 
 /** GET /direct/:eventId — página del evento con Open Graph. NO reserva nada. */
@@ -563,7 +566,8 @@ async function renderDirectLanding(req, res) {
   const address = [event.street, event.city].filter(Boolean).join(', ');
   const when = formatEventDate(event.startAt || event.date);
   const imageUrl = resolveEventImageUrl(req, event);
-  const fee = platformFeeFor(event);
+  // Comisión por opción: depende del precio de cada tanda
+  state.options.forEach((o) => { o.fee = platformFeeFor(event, o.price); });
   const minPrice = state.options.length ? Math.min(...state.options.map((o) => o.price)) : null;
 
   const pageUrl = `${req.protocol}://${req.get('host')}${req.originalUrl}`;
@@ -607,27 +611,29 @@ async function renderDirectLanding(req, res) {
     const isTiers = state.options.length > 1 || (state.options[0] && state.options[0].tierId);
     const tiersHtml = isTiers
       ? state.options.map((o) => `<label class="tier">
-<input type="radio" name="tier" value="${escapeHtml(o.tierId)}" data-price="${o.price}"${o === selected ? ' checked' : ''}>
+<input type="radio" name="tier" value="${escapeHtml(o.tierId)}" data-price="${o.price}" data-fee="${o.fee}"${o === selected ? ' checked' : ''}>
 <span class="name">${escapeHtml(o.name)}${o.remaining !== null && o.remaining <= 20 ? `<span class="left">Quedan ${o.remaining}</span>` : ''}</span>
 <span class="price">${escapeHtml(formatEUR(o.price))}</span></label>`).join('')
       : `<div class="row"><span>Entrada</span><span class="price-big">${escapeHtml(formatEUR(selected.price))}</span></div>`;
     const qtyOptions = Array.from({ length: state.maxQty }, (_, i) => i + 1)
       .map((n) => `<option value="${n}"${n === qty ? ' selected' : ''}>${n}</option>`)
       .join('');
-    purchaseHtml = `<form method="post" action="${escapeHtml(req.baseUrl + req.path)}" class="card" id="buy" data-fee="${fee}" data-price="${selected.price}">
+    purchaseHtml = `<form method="post" action="${escapeHtml(req.baseUrl + req.path)}" class="card" id="buy" data-fee="${selected.fee}" data-price="${selected.price}">
 ${tiersHtml}
 <div class="row" style="margin-top:12px"><label for="qty">Cantidad</label><select id="qty" name="qty">${qtyOptions}</select></div>
-${fee > 0 ? `<p class="fee">+ ${escapeHtml(formatEUR(fee))} de gastos de gestión por entrada</p>` : ''}
+<p class="fee" id="fee"${selected.fee > 0 ? '' : ' hidden'}>+ ${escapeHtml(formatEUR(selected.fee))} de gastos de gestión por entrada</p>
 <div class="row total"><span>Total</span><span id="total"></span></div>
 ${hidden}
 <button type="submit">Comprar entradas</button>
 <p class="small">Pago seguro con Stripe. Recibirás las entradas por email.</p>
 </form>
 <script>
-(function(){var f=document.getElementById('buy');if(!f)return;var t=document.getElementById('total');
+(function(){var f=document.getElementById('buy');if(!f)return;var t=document.getElementById('total');var fe=document.getElementById('fee');
 function eur(n){try{return new Intl.NumberFormat('es-ES',{style:'currency',currency:'EUR'}).format(n)}catch(e){return n.toFixed(2)+' €'}}
 function upd(){var r=f.querySelector('input[name=tier]:checked');var p=parseFloat(r?r.dataset.price:f.dataset.price)||0;
-var q=parseInt(f.qty.value,10)||1;t.textContent=eur(q*(p+(parseFloat(f.dataset.fee)||0)))}
+var g=parseFloat(r?r.dataset.fee:f.dataset.fee)||0;var q=parseInt(f.qty.value,10)||1;
+if(fe){fe.hidden=!(g>0);fe.textContent='+ '+eur(g)+' de gastos de gestión por entrada'}
+t.textContent=eur(Math.round(q*(Math.round(p*100)+Math.round(g*100)))/100)}
 f.addEventListener('change',upd);upd();
 f.addEventListener('submit',function(){var b=f.querySelector('button');b.disabled=true;b.textContent='Abriendo el pago…'});})();
 </script>`;
@@ -834,15 +840,11 @@ async function startDirectCheckout(req, res) {
       // Tema/plantilla para Email + PDF (se aplicará en el webhook)
       const ticketTheme = resolveTicketTheme({ event, club });
   
-      // Comisión de plataforma por entrada:
-      // - Por defecto: 1,50 €
-      // - Si el evento tiene `platformFeeEUR`, se usa ese valor (en euros)
-      const platformFeeEUR =
-        parsePrice(event.platformFeeEUR) !== null
-          ? parsePrice(event.platformFeeEUR)
-          : 1.5;
-
-      const PLATFORM_FEE_CENTS = Math.max(0, Math.round(platformFeeEUR * 100));
+      // Comisión de plataforma POR ENTRADA (utils/platformFee.js): fijo + % del
+      // precio unitario, half-up al céntimo. Total = por entrada × qty.
+      // Event.platformFeeEUR ya no cuenta.
+      const feeCfg = resolveFeeConfig({ event, club });
+      const PLATFORM_FEE_CENTS = computeFeeCents(toCents(unit), feeCfg);
       const applicationFee = PLATFORM_FEE_CENTS * qty;
 
       // Opción A: el comprador paga la comisión como línea separada en Checkout
@@ -864,7 +866,7 @@ async function startDirectCheckout(req, res) {
       console.log('💸 [direct] fee debug:', {
         eventId: String(event._id),
         qty,
-        platformFeeEUR,
+        feeConfig: feeConfigSnapshot(feeCfg),
         PLATFORM_FEE_CENTS,
         applicationFee,
         feeLineAdded: !!feeLineItem,
@@ -929,7 +931,27 @@ async function startDirectCheckout(req, res) {
         reservationCounted,
         expiresAt: new Date(Date.now() + RESERVATION_MS),
         clientIp,
-        ...(tierSale ? tierOrderFields(tierSale.tier, toCents(unit), qty, event.title) : {}),
+        // Importes en céntimos y comisión usada (lo que se manda a Stripe)
+        subtotalCents: toCents(unit) * qty,
+        applicationFeeCents: applicationFee,
+        destinationAccount: club.stripeAccountId,
+        feeConfig: feeConfigSnapshot(feeCfg),
+        // Sin tandas, items igual que /checkout (para /orders y orders.csv)
+        ...(tierSale
+          ? tierOrderFields(tierSale.tier, toCents(unit), qty, event.title)
+          : {
+              tierId: null,
+              tierName: '',
+              items: [
+                {
+                  ticketTypeId: null,
+                  name: event.title || 'Entrada',
+                  unitAmount: toCents(unit),
+                  qty,
+                  currency: 'eur',
+                },
+              ],
+            }),
       });
       } catch (orderErr) {
         await releaseReservation();
@@ -993,7 +1015,8 @@ async function startDirectCheckout(req, res) {
             feeLineAdded: feeLineItem ? '1' : '0',
             ...(tierSale ? tierStripeMeta(tierSale.tier) : {}),
           },
-          allow_promotion_codes: true,
+          // Cupones desactivados: el descuento lo pagaría el club (la comisión es fija)
+          allow_promotion_codes: false,
           expires_at: Math.floor((Date.now() + RESERVATION_MS) / 1000),
           automatic_tax: { enabled: false },
           payment_intent_data: {
@@ -1325,10 +1348,9 @@ router.post('/checkout', anyAuthMw, resolveAppUser, requireOnboarding, checkoutL
 
     const ticketTheme = resolveTicketTheme({ event, club });
 
-    // Comisión: idéntica a /direct
-    const platformFeeEUR =
-      parsePrice(event.platformFeeEUR) !== null ? parsePrice(event.platformFeeEUR) : 1.5;
-    const PLATFORM_FEE_CENTS = Math.max(0, Math.round(platformFeeEUR * 100));
+    // Comisión POR ENTRADA: idéntica a /direct (utils/platformFee.js)
+    const feeCfg = resolveFeeConfig({ event, club });
+    const PLATFORM_FEE_CENTS = computeFeeCents(toCents(unit), feeCfg);
     const applicationFee = PLATFORM_FEE_CENTS * qty;
     const feeLineItem =
       PLATFORM_FEE_CENTS > 0
@@ -1356,6 +1378,11 @@ router.post('/checkout', anyAuthMw, resolveAppUser, requireOnboarding, checkoutL
         qty,
         amountEUR: unit * qty,
         currency: 'eur',
+        // Importes en céntimos y comisión usada (lo que se manda a Stripe)
+        subtotalCents: unitCents * qty,
+        applicationFeeCents: applicationFee,
+        destinationAccount: club.stripeAccountId,
+        feeConfig: feeConfigSnapshot(feeCfg),
         ...(tier
           ? tierOrderFields(tier, unitCents, qty, event.title)
           : {
@@ -1444,7 +1471,8 @@ router.post('/checkout', anyAuthMw, resolveAppUser, requireOnboarding, checkoutL
           ...(refCode ? { refCode } : {}),
           ...(shareChannel ? { shareChannel } : {}),
         },
-        allow_promotion_codes: true,
+        // Cupones desactivados: el descuento lo pagaría el club (la comisión es fija)
+        allow_promotion_codes: false,
         expires_at: Math.floor((Date.now() + RESERVATION_MS) / 1000),
         automatic_tax: { enabled: false },
         payment_intent_data: {
