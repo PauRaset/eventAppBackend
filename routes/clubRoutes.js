@@ -8,6 +8,7 @@ const rateLimit = require('express-rate-limit');
 const Club = require('../models/Club');
 const Order = require('../models/Order');
 const { anyAuthWithId } = require('../middlewares/authMiddleware');
+const { applyRefundEffects } = require('../utils/orderRefund');
 let User = null;
 try { User = require('../models/User'); } catch (_){}
 let EventModel = null;
@@ -358,6 +359,41 @@ const refundLimiter = rateLimit({
     res.status(429).json({ error: 'rate_limited', message: 'Demasiados reembolsos seguidos, espera unos minutos' }),
 });
 
+// Un reembolso del portal "en curso" caduca a los 2 min (por si el proceso muere a medias)
+const REFUND_LOCK_MS = 2 * 60 * 1000;
+
+// Error de Stripe al reembolsar → respuesta clara en español para el portal.
+// Nunca se ha marcado nada como reembolsado cuando se llega aquí.
+function refundErrorResponse(err) {
+  const code = err?.code || err?.raw?.code || null;
+  const type = err?.type || err?.rawType || null;
+  const msg = String(err?.message || '');
+  const out = (status, error, message) => ({ status, body: { error, message, stripeCode: code } });
+
+  if (code === 'charge_already_refunded') {
+    return out(409, 'already_refunded', 'Este pago ya estaba reembolsado en Stripe. Recarga en unos segundos para ver el estado actualizado.');
+  }
+  if (code === 'balance_insufficient' || code === 'insufficient_funds' || /insufficient/i.test(msg)) {
+    return out(409, 'insufficient_balance', 'No hay saldo suficiente en la cuenta de Stripe del club para devolver el importe. Cuando entre saldo (nuevas ventas) o se añada desde Stripe, vuelve a intentarlo.');
+  }
+  if (code === 'charge_disputed') {
+    return out(409, 'charge_disputed', 'El comprador ha abierto una disputa (contracargo) con su banco: no se puede reembolsar mientras dure. Se resuelve desde Stripe.');
+  }
+  if (code === 'payment_intent_unexpected_state' || code === 'charge_not_refundable' || code === 'refund_failed' || code === 'refund_canceled') {
+    return out(409, 'payment_not_refundable', 'Stripe no permite reembolsar este pago en su estado actual. Revísalo en el panel de Stripe.');
+  }
+  if (code === 'resource_missing') {
+    return out(409, 'payment_not_found', 'Stripe no encuentra el pago de esta orden. Contacta con soporte de NightVibe.');
+  }
+  if (type === 'StripeIdempotencyError' || type === 'idempotency_error' || code === 'idempotency_key_in_use') {
+    return out(409, 'refund_in_progress', 'Ya hay un reembolso en curso para esta orden. Espera unos segundos y recarga.');
+  }
+  if (type === 'StripeRateLimitError' || type === 'StripeConnectionError' || type === 'StripeAPIError' || code === 'rate_limit') {
+    return out(503, 'stripe_unavailable', 'Stripe no responde ahora mismo. No se ha reembolsado nada: inténtalo de nuevo en unos minutos.');
+  }
+  return out(502, 'refund_failed', 'Stripe ha rechazado el reembolso y no se ha devuelto nada. Inténtalo de nuevo o contacta con soporte de NightVibe.');
+}
+
 // POST /api/clubs/orders/:orderId/refund — solo el dueño/manager del club de la orden
 router.post('/orders/:orderId/refund', anyAuthWithId, refundLimiter, async (req, res) => {
   const orderId = String(req.params.orderId || '');
@@ -391,19 +427,110 @@ router.post('/orders/:orderId/refund', anyAuthWithId, refundLimiter, async (req,
       return res.status(400).json({ error: 'missing_payment_intent' });
     }
 
-    // idempotencyKey: dos peticiones a la vez para la misma orden = UN solo reembolso
-    const refund = await stripe.refunds.create(
+    // Un solo reembolso en curso por orden (dos clics a la vez, o dos managers):
+    // el segundo recibe 409. Si el proceso muere a medias, el bloqueo caduca.
+    const lockedAt = new Date();
+    const locked = await Order.findOneAndUpdate(
       {
-        payment_intent: order.paymentIntentId,
-        // refund_application_fee: true,
+        _id: order._id,
+        status: 'paid',
+        $or: [
+          { refundInProgressAt: null },
+          { refundInProgressAt: { $lt: new Date(lockedAt.getTime() - REFUND_LOCK_MS) } },
+        ],
       },
-      { idempotencyKey: `refund_order_${order._id}` }
-    );
+      { $set: { refundInProgressAt: lockedAt }, $inc: { refundAttempts: 1 } },
+      { new: true }
+    ).lean();
+    if (!locked) {
+      const fresh = await Order.findById(order._id).select('status').lean();
+      if (fresh && fresh.status !== 'paid') {
+        return res.status(409).json({ error: 'not_refundable', status: fresh.status });
+      }
+      return res.status(409).json({
+        error: 'refund_in_progress',
+        message: 'Ya hay un reembolso en curso para esta orden. Espera unos segundos y recarga.',
+      });
+    }
 
-    // Condicionado: si dos peticiones llegan a la vez, Stripe ya devuelve el mismo
-    // reembolso (idempotencyKey); aquí solo una lo marca y lo registra.
-    const marked = await Order.updateOne({ _id: order._id, status: 'paid' }, { $set: { status: 'refunded' } });
-    if ((marked.n ?? marked.matchedCount) !== 1) {
+    // Reembolso TOTAL: el club devuelve el precio de las entradas (reverse_transfer)
+    // y NightVibe su comisión (refund_application_fee). El comprador recupera todo.
+    // idempotencyKey por intento: dentro de un intento, un reintento de red no
+    // duplica el reembolso; un intento nuevo (tras un error, p. ej. saldo
+    // insuficiente) no recibe la respuesta de error guardada por Stripe 24 h.
+    let refund;
+    try {
+      refund = await stripe.refunds.create(
+        {
+          payment_intent: order.paymentIntentId,
+          reverse_transfer: true,
+          refund_application_fee: true,
+        },
+        { idempotencyKey: `refund_order_${order._id}_${locked.refundAttempts}` }
+      );
+      if (refund && (refund.status === 'failed' || refund.status === 'canceled')) {
+        const err = new Error(`refund ${refund.status}`);
+        err.code = `refund_${refund.status}`;
+        throw err;
+      }
+    } catch (stripeErr) {
+      // Nada se marca como reembolsado: se suelta el bloqueo y se explica el motivo
+      await Order.updateOne(
+        { _id: order._id, refundInProgressAt: lockedAt },
+        { $set: { refundInProgressAt: null } }
+      ).catch(() => {});
+      const mapped = refundErrorResponse(stripeErr);
+      console.error('[refund] Stripe NO ha hecho el reembolso', {
+        by: req.user?.id || null,
+        orderId: String(order._id),
+        paymentIntentId: order.paymentIntentId,
+        stripeType: stripeErr?.type || null,
+        stripeCode: stripeErr?.code || stripeErr?.raw?.code || null,
+        stripeMessage: stripeErr?.message || null,
+        answered: mapped.body.error,
+      });
+      return res.status(mapped.status).json(mapped.body);
+    }
+
+    // Condicionado a 'paid': si el webhook charge.refunded llegó antes, ya la marcó él
+    const now = new Date();
+    const refundedCents = Number.isFinite(refund?.amount) ? refund.amount : null;
+    const marked = await Order.updateOne(
+      { _id: order._id, status: 'paid' },
+      {
+        $set: {
+          status: 'refunded',
+          stripeRefundId: refund?.id || null,
+          refundedCents,
+          refundedAt: now,
+          refundInProgressAt: null,
+        },
+      }
+    );
+    const firstToMark = (marked.n ?? marked.matchedCount) === 1;
+    if (!firstToMark) {
+      await Order.updateOne(
+        { _id: order._id, stripeRefundId: null },
+        { $set: { stripeRefundId: refund?.id || null } }
+      ).catch(() => {});
+      await Order.updateOne(
+        { _id: order._id, refundInProgressAt: lockedAt },
+        { $set: { refundInProgressAt: null } }
+      ).catch(() => {});
+    }
+
+    // Entradas anuladas, plazas devueltas, asistencia... (una sola vez, aunque
+    // el webhook también lo intente)
+    try {
+      await applyRefundEffects(order._id, { source: 'portal' });
+    } catch (effErr) {
+      console.error('[refund] ⚠️ reembolso hecho pero fallaron sus efectos, revisar a mano', {
+        orderId: String(order._id),
+        error: effErr?.message || effErr,
+      });
+    }
+
+    if (!firstToMark) {
       return res.json({ ok: true, refund, duplicate: true });
     }
 
@@ -413,6 +540,7 @@ router.post('/orders/:orderId/refund', anyAuthWithId, refundLimiter, async (req,
       clubId: order.clubId || null,
       eventId: order.eventId || null,
       amountEUR: order.amountEUR ?? null,
+      refundedCents,
       paymentIntentId: order.paymentIntentId,
       refundId: refund?.id || null,
       ip: req.ip,
