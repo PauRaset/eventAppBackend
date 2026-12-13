@@ -985,14 +985,23 @@ app.post("/api/checkin", checkinLimiter, async (req, res) => {
     // Nombre del comprador (NO el email: el portero no lo necesita)
     let buyerName = "";
     let orderTierName = "";
+    let orderStatus = "";
     if (ticket.orderId) {
       try {
-        const ord = await Order.findById(ticket.orderId).select("buyerName tierName").lean();
+        const ord = await Order.findById(ticket.orderId).select("buyerName tierName status").lean();
         buyerName = ord?.buyerName || "";
         orderTierName = ord?.tierName || "";
+        orderStatus = ord?.status || "";
       } catch {
         // noop
       }
+    }
+
+    // c3) Orden reembolsada: la entrada no vale aunque siga 'issued' (p. ej. si
+    // sus efectos aún no se han aplicado). Las ya escaneadas siguen como duplicate.
+    if (orderStatus === "refunded" && ticket.status !== "checked_in") {
+      await logTicket("refunded");
+      return res.json({ ok: false, reason: "refunded" });
     }
 
     // Lista de promotores: solo campos nuevos en la respuesta, si la entrada los tiene
