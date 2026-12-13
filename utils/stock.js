@@ -470,7 +470,42 @@ async function addTierSoldWithoutReservation(eventId, tierId, qty) {
   await syncPriceFromTiers(eventId);
 }
 
+/**
+ * Devuelve plazas VENDIDAS de una tanda (reembolso): baja ticketTiers[].sold y
+ * ticketsSold a la vez, de forma atómica y sin dejar ninguno por debajo de 0.
+ * Si los contadores tienen menos de lo que se pide (tocados a mano), se baja
+ * solo lo que haya. Devuelve { tier, event }: lo que se ha bajado de cada uno.
+ */
+async function releaseTierSoldStock(eventId, tierId, qty) {
+  const want = Math.floor(Number(qty) || 0);
+  if (want <= 0 || !tierId) return { tier: 0, event: 0 };
+  let a = want; // tanda
+  let b = want; // evento
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (a <= 0 && b <= 0) return { tier: 0, event: 0 };
+    const filter = { _id: eventId, ticketTiers: { $elemMatch: { tierId, sold: { $gte: a } } } };
+    if (b > 0) filter.ticketsSold = { $gte: b };
+    const inc = {};
+    if (a > 0) inc['ticketTiers.$[tier].sold'] = -a;
+    if (b > 0) inc.ticketsSold = -b;
+    const r = await Event.updateOne(filter, { $inc: inc }, { arrayFilters: [{ 'tier.tierId': tierId }] });
+    if ((r.n ?? r.matchedCount) === 1) {
+      await syncPriceFromTiers(eventId); // la tanda puede volver a estar a la venta
+      return { tier: a, event: b };
+    }
+    // No cuadró (menos vendidas de las pedidas, o cambió entre medias): se relee
+    const evt = await Event.findById(eventId).select('ticketsSold ticketTiers.tierId ticketTiers.sold').lean();
+    const tier = evt && (evt.ticketTiers || []).find((t) => t.tierId === tierId);
+    if (!tier) return { tier: 0, event: 0 };
+    a = Math.min(want, Math.max(0, Number(tier.sold) || 0));
+    b = Math.min(want, Math.max(0, Number(evt.ticketsSold) || 0));
+  }
+  console.error('[stock] no se pudieron devolver las vendidas de la tanda', { eventId: String(eventId), tierId, qty: want });
+  return { tier: 0, event: 0 };
+}
+
 module.exports = {
+  releaseTierSoldStock,
   reserveStock, releaseStock, commitStock, sweepExpiredReservations,
   releaseOrderStock, orderReservationCounted,
   sellStockDirect, releaseSoldStock,
