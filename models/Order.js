@@ -53,6 +53,18 @@ const OrderSchema = new mongoose.Schema(
     amountTotalCents: { type: Number, default: null },
     discountCents:    { type: Number, default: null },
 
+    /* -------- Reembolso (utils/orderRefund.js) -------- */
+    stripeRefundId: { type: String, default: null }, // re_... (reembolso pedido desde el portal)
+    refundedCents:  { type: Number, default: null }, // total devuelto al comprador (Stripe)
+    refundedAt:     { type: Date,   default: null },
+    // Efectos del reembolso (entradas, plazas, asistencia) ya aplicados: se
+    // reclama de forma atómica para que la ruta y el webhook no los repitan.
+    refundAppliedAt: { type: Date, default: null },
+    // Reembolso en curso desde el portal: impide dos llamadas a Stripe a la vez
+    // y distingue estos reembolsos de los hechos desde el Dashboard de Stripe.
+    refundInProgressAt: { type: Date,   default: null },
+    refundAttempts:     { type: Number, default: 0 },
+
     /* -------- Estados -------- */
     status: {
       type: String,

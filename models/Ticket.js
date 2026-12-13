@@ -11,6 +11,8 @@ const TicketSchema = new mongoose.Schema({
   // cancelled: reserva gratuita anulada por su dueño (no vale en la puerta)
   status: { type: String, enum: ['issued','checked_in','refunded','cancelled'], default: 'issued' },
   cancelledAt: { type: Date, default: null },
+  // refunded: su orden se ha reembolsado (utils/orderRefund.js)
+  refundedAt: { type: Date, default: null },
   issuedAt: { type: Date, default: Date.now },
   checkedInAt: { type: Date, default: null },
   checkedInBy: { type: String, default: null },
