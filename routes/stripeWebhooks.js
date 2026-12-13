@@ -11,6 +11,7 @@ try {
 }
 const Event2 = require('../models/Event');
 const Ticket = require('../models/Ticket');
+const { applyRefundEffects } = require('../utils/orderRefund');
 const {
   commitOrderStock,
   issueTicketsForOrder,
@@ -262,35 +263,81 @@ router2.post('/', express2.raw({ type: 'application/json' }), async (req, res) =
       }
     }
 
-    // ---- Refunds / cancelaciones ----
-    if (
-      event.type === 'charge.refunded' ||
-      event.type === 'payment_intent.canceled'
-    ) {
-      // charge.refunded trae un Charge (su id es ch_…, el pago está en
-      // charge.payment_intent); payment_intent.canceled trae el PaymentIntent.
-      // Antes se buscaba siempre por obj.id, y en los reembolsos nunca casaba.
+    // ---- Reembolsos ----
+    if (event.type === 'charge.refunded') {
+      // Trae un Charge (id ch_…); el pago está en charge.payment_intent.
+      // Puede llegar antes, después o a la vez que la respuesta de la ruta del
+      // portal: todo va condicionado y applyRefundEffects es idempotente.
       const obj = event.data.object || {};
       const paymentIntentId =
-        event.type === 'charge.refunded'
-          ? (typeof obj.payment_intent === 'string' ? obj.payment_intent : obj.payment_intent?.id) || null
-          : obj.id || null;
+        (typeof obj.payment_intent === 'string' ? obj.payment_intent : obj.payment_intent?.id) || null;
+      const amount = Number(obj.amount) || 0;
+      const amountRefunded = Number(obj.amount_refunded) || 0;
+      const full = obj.refunded === true || (amount > 0 && amountRefunded >= amount);
 
-      if (paymentIntentId) {
-        const refundedOrder = await Order2.findOneAndUpdate(
-          { paymentIntentId },
-          { $set: { status: 'refunded' } },
-          { new: true }
-        ).lean();
+      const order = paymentIntentId
+        ? await Order2.findOne({ paymentIntentId })
+            .select('_id status stripeRefundId refundInProgressAt')
+            .lean()
+        : null;
 
-        // referred_purchases se recalcula: la compra reembolsada deja de contar
-        if (refundedOrder?.refUserId) {
-          syncReferralForOrder(refundedOrder, 'reembolso');
-        }
+      if (!paymentIntentId) {
+        console.warn('[stripe webhook] charge.refunded sin payment_intent:', obj.id);
+      } else if (!order) {
+        console.warn('[stripe webhook] charge.refunded sin orden para el pago:', paymentIntentId);
+      } else if (!full) {
+        // PARCIAL: no anula la orden ni las entradas; solo se apunta lo devuelto
+        // $max: los eventos pueden llegar desordenados; nunca se baja lo devuelto
+        await Order2.updateOne({ _id: order._id }, { $max: { refundedCents: amountRefunded } });
+        console.warn('[stripe webhook] reembolso PARCIAL (la orden y sus entradas siguen válidas):', {
+          orderId: String(order._id),
+          refundedCents: amountRefunded,
+          amountCents: amount,
+        });
       } else {
-        console.warn('[stripe webhook] reembolso/cancelación sin payment_intent:', event.type, obj.id);
+        // TOTAL. Si no lo pidió el portal (sin stripeRefundId ni bloqueo en curso)
+        // viene del Dashboard de Stripe: allí reverse_transfer y
+        // refund_application_fee van desmarcados por defecto, así que el dinero
+        // pudo salir del saldo de NightVibe. Se anulan las entradas igualmente.
+        const viaPortal = !!(order.stripeRefundId || order.refundInProgressAt);
+        if (!viaPortal) {
+          console.warn(
+            '[stripe webhook] ⚠️ reembolso TOTAL no pedido desde el portal (probablemente Dashboard de Stripe): ' +
+            'si se hizo sin "revertir transferencia" el dinero ha salido del saldo de NightVibe. Revisar en Stripe.',
+            { orderId: String(order._id), paymentIntentId, chargeId: obj.id || null, refundedCents: amountRefunded }
+          );
+        }
+
+        await Order2.updateOne(
+          { _id: order._id, status: 'paid' },
+          { $set: { status: 'refunded', refundedAt: new Date(), refundedCents: amountRefunded } }
+        );
+        const after = await Order2.findOneAndUpdate(
+          { _id: order._id },
+          { $max: { refundedCents: amountRefunded } },
+          { new: true }
+        ).select('_id status').lean();
+
+        if (after?.status === 'refunded') {
+          // Entradas, plazas, asistencia y referidos (una sola vez entre ruta y webhook)
+          await applyRefundEffects(after._id, { source: 'webhook' });
+        } else {
+          console.warn('[stripe webhook] reembolso total sobre una orden que no estaba pagada:', {
+            orderId: String(order._id),
+            status: after?.status || null,
+          });
+        }
       }
-      // TODO: invalidar tickets si hace falta
+    }
+
+    // ---- PaymentIntent cancelado ----
+    // Antes marcaba 'refunded' la orden de ese pago fuera cual fuera su estado,
+    // también una ya pagada. Un PaymentIntent cancelado no devuelve dinero y las
+    // órdenes sin pagar no tienen paymentIntentId (se guarda al completar el
+    // checkout); sus reservas las liberan checkout.session.expired y el barrido.
+    if (event.type === 'payment_intent.canceled') {
+      const obj = event.data.object || {};
+      console.log('[stripe webhook] payment_intent.canceled (sin cambios en órdenes):', obj.id || null);
     }
 
     res.json({ received: true });
