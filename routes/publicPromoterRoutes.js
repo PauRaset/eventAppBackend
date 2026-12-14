@@ -3,8 +3,10 @@
 // /api/public (index.js).
 //   GET /api/public/promoters/:slug   (PÚBLICO, sin autenticación)
 // Solo enseña: el promotor (nombre y código), su club y los eventos con lista
-// abierta en los que está habilitado. NO da plazas: apuntarse sigue siendo
-// POST /api/events/:id/guest-list, con sesión y con el code.
+// abierta en los que está habilitado (gratis o de precio reducido; el modo y el
+// precio van en guestList de cada evento). NO da plazas: apuntarse sigue siendo
+// POST /api/events/:id/guest-list (gratis) o /api/payments/checkout con
+// listPromoterCode (de pago), con sesión y con el code.
 // Nunca devuelve teléfono, notas ni modalidad de pago del promotor.
 const express = require('express');
 const rateLimit = require('express-rate-limit');
@@ -16,7 +18,7 @@ const Promoter = require('../models/Promoter');
 const GuestListCounter = require('../models/GuestListCounter');
 const { publicDisplayName } = require('../utils/publicName');
 const { normalizeSlug } = require('../utils/promoterSlug');
-const { eventEnded, exceptionFor, promoterCapacity } = require('../utils/guestList');
+const { eventEnded, exceptionFor, promoterCapacity, MIN_LIST_PRICE_CENTS } = require('../utils/guestList');
 const eventRoutes = require('./eventRoutes');
 
 const router = express.Router();
@@ -81,7 +83,10 @@ router.get('/promoters/:slug', limiter, async (req, res) => {
     const events = candidates
       .filter((e) => {
         const gl = e.guestList;
-        if (!gl || gl.enabled !== true || (gl.mode && gl.mode !== 'free')) return false;
+        // Lista gratis o de precio reducido (la de pago, con un precio válido)
+        const mode = gl?.mode || 'free';
+        if (!gl || gl.enabled !== true || (mode !== 'free' && mode !== 'reduced')) return false;
+        if (mode === 'reduced' && !(Math.round(Number(gl.priceEUR) * 100) >= MIN_LIST_PRICE_CENTS)) return false;
         if (gl.closesAt && now.getTime() >= new Date(gl.closesAt).getTime()) return false;
         if (eventEnded(e, now.getTime())) return false;
         const ex = exceptionFor(gl, promoter._id);
