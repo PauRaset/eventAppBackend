@@ -115,6 +115,13 @@ const OrderSchema = new mongoose.Schema(
     channel:      { type: String, enum: ['general', 'list'], default: 'general' },
     promoterId:   { type: mongoose.Schema.Types.ObjectId, ref: 'Promoter', default: null, index: true },
     promoterCode: { type: String, default: null }, // copia del código al apuntarse
+    // Lista de PAGO (utils/guestList.js reserveListQuota): ¿tiene la orden
+    // reservados sus cupos de lista (guestList.signedUp y GuestListCounter)?
+    //   true  = reservados (al crear el checkout)
+    //   false = liberados al caducar (utils/stock.js releaseOrderStock); si aun
+    //           así se paga, el webhook los vuelve a sumar (restoreListQuotaIfReleased)
+    //   null  = no aplica (órdenes normales y plazas de lista gratis)
+    listQuotaHeld: { type: Boolean, default: null },
 
     sessionMetadata:  { type: Object, default: {} },
     paymentMethod:    { type: String, default: null },
@@ -162,6 +169,17 @@ OrderSchema.index(
     unique: true,
     name: 'eventId_1_userId_1_guest_list',
     partialFilterExpression: { channel: 'list', status: 'paid' },
+  }
+);
+// Un solo checkout de lista de pago PENDIENTE por persona y evento (dos a la
+// vez: el segundo choca aquí -> 409 list_checkout_pending). Al pagarse,
+// caducar o fallar, reservationActive pasa a false y deja de contar.
+OrderSchema.index(
+  { eventId: 1, userId: 1 },
+  {
+    unique: true,
+    name: 'eventId_1_userId_1_list_checkout',
+    partialFilterExpression: { channel: 'list', reservationActive: true },
   }
 );
 OrderSchema.index({ clubId: 1, eventId: 1, status: 1, refUserId: 1, createdAt: -1 });
