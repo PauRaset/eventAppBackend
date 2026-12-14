@@ -11,6 +11,12 @@
 //    y el evento tiene aforo (capacity > 0): sellStockDirect / releaseSoldStock,
 //    las mismas funciones que la reserva gratuita. Order.stockCommittedAt dice
 //    si esa plaza se contó.
+//
+// Lista de PRECIO REDUCIDO (mode 'reduced'): la plaza se paga con Stripe desde
+// POST /api/payments/checkout { listPromoterCode }. Mismas comprobaciones
+// (checkGuestList) y mismos cupos (reserveListQuota), pero el aforo se RESERVA
+// (reserveStock) y el webhook checkout.session.completed lo convierte en venta.
+// Si caduca sin pagar, utils/stock.js releaseOrderStock devuelve los cupos.
 const mongoose = require('mongoose');
 
 const Event = require('../models/Event');
@@ -20,7 +26,8 @@ const User = require('../models/User');
 const Promoter = require('../models/Promoter');
 const GuestListCounter = require('../models/GuestListCounter');
 const { PROMOTER_CODE_RE } = require('../models/Promoter');
-const { sellStockDirect, releaseSoldStock, capacityRemaining } = require('./stock');
+const { sellStockDirect, releaseSoldStock, capacityRemaining, reserveStock, releaseStock } = require('./stock');
+const { resolveFeeConfig, computeFeeCents, eurToCents } = require('./platformFee');
 const { issueTicketsForOrder, sendOrderTicketsEmail } = require('./ticketIssuing');
 const { publicDisplayName } = require('./publicName');
 
@@ -28,6 +35,8 @@ const HEX24 = /^[a-fA-F0-9]{24}$/;
 // Sin endAt, un evento termina 12 h después de empezar (como /reserve y el check-in)
 const EVENT_DEFAULT_DURATION_MS = 12 * 60 * 60 * 1000;
 const VALID_TICKET = ['issued', 'checked_in'];
+// Precio mínimo de una lista de pago: el mínimo que cobra Stripe en euros
+const MIN_LIST_PRICE_CENTS = 50;
 
 // eventRoutes se carga al usarse (no al cargar este módulo) para no crear un
 // ciclo de require: de ahí salen la sincronización de promociones de /attend,
@@ -53,6 +62,13 @@ const ERR = {
   notInList: () => fail(404, 'not_in_list', 'No estás apuntado en la lista de este evento'),
   used: () => fail(409, 'already_used', 'Esta entrada ya se ha usado en la puerta'),
   started: () => fail(409, 'event_started', 'El evento ya ha empezado: ya no puedes salir de la lista'),
+  // Lista de precio reducido
+  requiresPayment: () => fail(409, 'list_requires_payment', 'Esta lista es de pago: completa el pago para conseguir tu plaza'),
+  isFree: () => fail(409, 'list_is_free', 'Esta lista es gratuita: apúntate sin pagar'),
+  checkoutPending: () =>
+    fail(409, 'list_checkout_pending', 'Ya tienes un pago pendiente para esta lista. Termínalo o espera unos minutos a que caduque.'),
+  paidUseRefund: () =>
+    fail(409, 'paid_list_use_refund', 'Tu plaza está pagada: para anularla, el club tiene que hacer el reembolso'),
 };
 
 /** "  marc " -> "MARC"; '' si no tiene formato de código. */
@@ -97,21 +113,40 @@ function userKeys(user) {
   return [String(user._id), user.firebaseUid].filter(Boolean).map(String);
 }
 
+/** Modo de la lista guardada: 'free' | 'reduced' (sin modo = 'free'). */
+function listMode(gl) {
+  return gl?.mode || 'free';
+}
+
+/** Precio de una lista de pago en céntimos (NaN si no es un precio). */
+function listPriceCents(gl) {
+  return eurToCents(Number(gl?.priceEUR));
+}
+
 /**
- * Todas las comprobaciones de la lista para un usuario y un código (validate y
- * POST las repiten siempre en el servidor).
+ * Todas las comprobaciones de la lista para un usuario y un código (validate,
+ * POST y el checkout de la lista de pago las repiten siempre en el servidor).
+ * `mode`: el que exige quien llama.
+ *   'free'    (por defecto) apuntarse gratis; una lista de pago -> list_requires_payment
+ *   'reduced' checkout de pago; una lista gratis -> list_is_free
+ *   'any'     validate: cualquiera de las dos
  * -> { event, promoter, promoterCap, spotsLeft } | { status, body }
  */
-async function checkGuestList({ eventId, user, rawCode }) {
+async function checkGuestList({ eventId, user, rawCode, mode = 'free' }) {
   const id = String(eventId || '');
   if (!HEX24.test(id)) return ERR.invalidEvent();
 
   const event = await Event.findById(id).lean();
   if (!event || event.isPublished === false) return ERR.notAvailable(404);
   const gl = event.guestList;
-  if (!gl || gl.enabled !== true || (gl.mode && gl.mode !== 'free') || eventEnded(event)) {
+  const glMode = listMode(gl);
+  if (!gl || gl.enabled !== true || (glMode !== 'free' && glMode !== 'reduced') || eventEnded(event)) {
     return ERR.notAvailable();
   }
+  // Lista de pago mal configurada (sin precio válido): no se ofrece
+  if (glMode === 'reduced' && !(listPriceCents(gl) >= MIN_LIST_PRICE_CENTS)) return ERR.notAvailable();
+  if (mode === 'free' && glMode === 'reduced') return ERR.requiresPayment();
+  if (mode === 'reduced' && glMode === 'free') return ERR.isFree();
   if (gl.closesAt && Date.now() >= new Date(gl.closesAt).getTime()) return ERR.closed();
 
   // Entrada válida para este evento por cualquier canal (compra, reserva,
@@ -126,6 +161,17 @@ async function checkGuestList({ eventId, user, rawCode }) {
     Order.exists({ eventId: String(event._id), userId: { $in: ids }, channel: 'list', status: 'paid' }),
   ]);
   if (hasTicket || hasListOrder) return ERR.hasTicket();
+  // Checkout de lista de pago aún pendiente (el índice único lo garantiza al
+  // crear la orden; aquí se avisa antes de tocar ningún cupo)
+  if (mode === 'reduced') {
+    const pending = await Order.exists({
+      eventId: String(event._id),
+      userId: { $in: ids },
+      channel: 'list',
+      reservationActive: true,
+    });
+    if (pending) return ERR.checkoutPending();
+  }
 
   const code = normalizeCode(rawCode);
   if (!code) return ERR.invalidCode();
@@ -155,38 +201,38 @@ async function checkGuestList({ eventId, user, rawCode }) {
 async function validateCode({ eventId, userId, rawCode }) {
   const user = await User.findById(userId).select('_id firebaseUid').lean();
   if (!user) return fail(401, 'unauthorized', 'Usuario no encontrado');
-  const c = await checkGuestList({ eventId, user, rawCode });
+  const c = await checkGuestList({ eventId, user, rawCode, mode: 'any' });
   if (c.body) return c;
   const gl = c.event.guestList;
-  return {
-    status: 200,
-    body: {
-      promoterName: c.promoter.name,
-      code: c.promoter.code,
-      mode: gl.mode || 'free',
-      priceEUR: Number(gl.priceEUR) || 0,
-      closesAt: gl.closesAt || null,
-      spotsLeft: c.spotsLeft,
-    },
+  const body = {
+    promoterName: c.promoter.name,
+    code: c.promoter.code,
+    mode: gl.mode || 'free',
+    priceEUR: Number(gl.priceEUR) || 0,
+    closesAt: gl.closesAt || null,
+    spotsLeft: c.spotsLeft,
   };
+  // Lista de pago: gastos de gestión (utils/platformFee.js, como el checkout) y total
+  if (listMode(gl) === 'reduced') {
+    const priceCents = listPriceCents(gl);
+    const feeCents = computeFeeCents(priceCents, resolveFeeConfig({ event: c.event }));
+    body.feeEUR = feeCents / 100;
+    body.totalEUR = (priceCents + feeCents) / 100;
+  }
+  return { status: 200, body };
 }
 
 /**
- * POST .../guest-list: apuntarse con un código. Pasos (deshaciendo los
- * anteriores si alguno falla):
- *  1. cupos atómicos: total de la lista -> cupo del promotor -> aforo del evento
- *  2. Order de lista (paid, 0 €); el índice único para la segunda petición
- *  3. entrada con QR (issueTicketsForOrder) y email en segundo plano
+ * Cupos de UNA plaza de lista, de forma atómica, deshaciendo los anteriores si
+ * alguno no cabe (común a la lista gratis y al checkout de la lista de pago):
+ *  1a. total de la lista (guestList.signedUp)
+ *  1b. cupo del promotor (GuestListCounter)
+ *  1c. aforo del evento:
+ *      eventCapacity 'sell'    -> sellStockDirect (lista gratis, solo si la plaza ocupa aforo)
+ *      eventCapacity 'reserve' -> reserveStock (lista de pago: el webhook la convierte en venta)
+ * -> { consumed, reservationCounted, rollback } | { error: { status, body } }
  */
-async function joinGuestList({ eventId, userId, rawCode }) {
-  const user = await User.findById(userId)
-    .select('_id email firebaseUid username displayName entityName entName phoneNumber')
-    .lean();
-  if (!user) return fail(401, 'unauthorized', 'Usuario no encontrado');
-
-  const c = await checkGuestList({ eventId, user, rawCode });
-  if (c.body) return c;
-  const { event, promoter, promoterCap } = c;
+async function reserveListQuota({ event, promoter, promoterCap, eventCapacity = 'sell' }) {
   const evId = event._id;
 
   const undo = [];
@@ -212,7 +258,7 @@ async function joinGuestList({ eventId, userId, rawCode }) {
     },
     { $inc: { 'guestList.signedUp': 1 } }
   );
-  if (!modified(total)) return ERR.full();
+  if (!modified(total)) return { error: ERR.full() };
   undo.push(() =>
     Event.updateOne({ _id: evId, 'guestList.signedUp': { $gt: 0 } }, { $inc: { 'guestList.signedUp': -1 } })
   );
@@ -235,7 +281,7 @@ async function joinGuestList({ eventId, userId, rawCode }) {
   const counted = await GuestListCounter.updateOne(counterFilter, { $inc: { signedUp: 1 } });
   if (!modified(counted)) {
     await rollback();
-    return ERR.full();
+    return { error: ERR.full() };
   }
   undo.push(() =>
     GuestListCounter.updateOne(
@@ -244,16 +290,53 @@ async function joinGuestList({ eventId, userId, rawCode }) {
     )
   );
 
-  // 1c) Aforo del evento: misma venta atómica que la reserva gratuita (ticketsSold +1)
+  // 1c) Aforo del evento
   let consumed = false;
-  if (consumesEventCapacity(event)) {
+  let reservationCounted = false;
+  if (eventCapacity === 'reserve') {
+    // Lista de pago: reserva como /checkout (aforo ilimitado -> no suma nada)
+    const r = await reserveStock(evId, 1);
+    if (!r.ok) {
+      await rollback();
+      return { error: ERR.full() };
+    }
+    reservationCounted = r.counted === true;
+    if (reservationCounted) undo.push(() => releaseStock(evId, 1));
+  } else if (consumesEventCapacity(event)) {
+    // Lista gratis: misma venta atómica que la reserva gratuita (ticketsSold +1)
     if (!(await sellStockDirect(evId, 1))) {
       await rollback();
-      return ERR.full();
+      return { error: ERR.full() };
     }
     consumed = true;
     undo.push(() => releaseSoldStock(evId, 1));
   }
+
+  return { consumed, reservationCounted, rollback };
+}
+
+/**
+ * POST .../guest-list: apuntarse con un código. Pasos (deshaciendo los
+ * anteriores si alguno falla):
+ *  1. cupos atómicos: total de la lista -> cupo del promotor -> aforo del evento
+ *  2. Order de lista (paid, 0 €); el índice único para la segunda petición
+ *  3. entrada con QR (issueTicketsForOrder) y email en segundo plano
+ */
+async function joinGuestList({ eventId, userId, rawCode }) {
+  const user = await User.findById(userId)
+    .select('_id email firebaseUid username displayName entityName entName phoneNumber')
+    .lean();
+  if (!user) return fail(401, 'unauthorized', 'Usuario no encontrado');
+
+  const c = await checkGuestList({ eventId, user, rawCode });
+  if (c.body) return c;
+  const { event, promoter, promoterCap } = c;
+  const evId = event._id;
+
+  // 1) Cupos atómicos (lista, promotor y aforo), deshaciendo si alguno no cabe
+  const quota = await reserveListQuota({ event, promoter, promoterCap, eventCapacity: 'sell' });
+  if (quota.error) return quota.error;
+  const { consumed, rollback } = quota;
 
   // 2) Orden (como /reserve: userId, email y clubId; sin refCode ni refUserId)
   const email = eventHelpers().usableEmailForTickets(user.email);
@@ -377,6 +460,9 @@ async function leaveGuestList({ eventId, userId }) {
   const order = await Order.findOne({ eventId: id, userId: String(userId), channel: 'list', status: 'paid' }).lean();
   if (!order) return ERR.notInList();
 
+  // Plaza de lista PAGADA: solo sale por reembolso desde el portal (C2)
+  if (Number(order.amountEUR) > 0) return ERR.paidUseRefund();
+
   // Con el evento empezado ya no hay baja (la plaza cuenta para la noche)
   const evDates = await Event.findById(id).select('startAt date').lean();
   if (eventStarted(evDates)) return ERR.started();
@@ -406,6 +492,37 @@ async function leaveGuestList({ eventId, userId }) {
 
   console.log('[guest-list] baja', { eventId: id, userId: String(userId), orderId: String(order._id) });
   return { status: 200, body: { ok: true } };
+}
+
+/**
+ * Webhook checkout.session.completed de una orden de lista de PAGO: si sus
+ * cupos se liberaron al caducar (listQuotaHeld false) y aun así se ha pagado,
+ * se acepta y se vuelven a sumar SIN límite (puede pasarse del cupo).
+ * Atómico e idempotente: solo quien pasa listQuotaHeld de false a true suma.
+ * El aforo del evento lo cuenta commitOrderStock (venta sin reserva).
+ */
+async function restoreListQuotaIfReleased(order) {
+  if (!order || order.channel !== 'list') return { restored: false };
+  const claimed = await Order.findOneAndUpdate(
+    { _id: order._id, channel: 'list', listQuotaHeld: false },
+    { $set: { listQuotaHeld: true } }
+  ).lean();
+  if (!claimed) return { restored: false };
+
+  await Event.updateOne({ _id: claimed.eventId }, { $inc: { 'guestList.signedUp': 1 } });
+  if (claimed.promoterId) {
+    await GuestListCounter.updateOne(
+      { event: claimed.eventId, promoter: claimed.promoterId },
+      { $inc: { signedUp: 1 } },
+      { upsert: true }
+    );
+  }
+  console.warn('[guest-list] ⚠️ lista de pago pagada DESPUÉS de caducar: se acepta y se vuelven a sumar sus cupos (puede pasarse del límite)', {
+    orderId: String(claimed._id),
+    eventId: String(claimed.eventId),
+    promoterId: claimed.promoterId ? String(claimed.promoterId) : null,
+  });
+  return { restored: true };
 }
 
 /* ------------------------------ Estadísticas ------------------------------ */
@@ -535,6 +652,10 @@ module.exports = {
   promoterCapacity,
   checkGuestList,
   validateCode,
+  // Lista de precio reducido (routes/payments.js /checkout y webhook)
+  MIN_LIST_PRICE_CENTS,
+  reserveListQuota,
+  restoreListQuotaIfReleased,
   joinGuestList,
   leaveGuestList,
   promoterStats,
