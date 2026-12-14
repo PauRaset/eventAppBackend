@@ -1216,6 +1216,96 @@ const LIST_SESSION_MS = 31 * 60 * 1000;
 // La orden (y sus cupos) vive 9 min más que la sesión: margen para un pago que
 // se completa justo al caducar y para el retraso del webhook
 const LIST_RESERVATION_MS = 40 * 60 * 1000;
+// Retomar un checkout pendiente solo si a su sesión le quedan al menos 2 min
+// (tiempo para pagar); si no, se cierra y se crea uno nuevo
+const LIST_RESUME_MARGIN_MS = 2 * 60 * 1000;
+// Orden pendiente SIN sesión todavía: otra petición la está creando (carrera).
+// Si sigue así pasado este tiempo, se da por atascada y se libera.
+const LIST_SESSION_CREATE_GRACE_MS = 2 * 60 * 1000;
+
+/** Respuesta de /checkout de lista (nuevo o retomado): mismos campos. */
+function listCheckoutBody(order, extra = {}) {
+  const subtotalCents = Number(order.subtotalCents) || 0;
+  const feeCents = Number(order.applicationFeeCents) || 0;
+  return {
+    ok: true,
+    url: order.stripeSessionUrl,
+    sessionId: order.stripeSessionId,
+    orderId: String(order._id),
+    tier: { tierId: null, name: `Lista · ${order.promoterCode}`, priceEUR: subtotalCents / 100 },
+    qty: 1,
+    subtotalEUR: subtotalCents / 100,
+    feeEUR: feeCents / 100,
+    totalEUR: (subtotalCents + feeCents) / 100,
+    channel: 'list',
+    promoterCode: order.promoterCode,
+    expiresAt: order.expiresAt,
+    ...extra,
+  };
+}
+
+/**
+ * Checkout de lista PENDIENTE de este usuario en este evento:
+ *  - su sesión de Stripe sigue abierta con margen -> { resume: order }
+ *  - otra petición la está creando ahora mismo    -> { busy: true }
+ *  - caducada o a punto: se cierra en Stripe y se libera (atómico, una vez
+ *    con releaseOrderStock) -> { released: true }; si Stripe dice que ya se
+ *    ha PAGADO -> { busy: true } (el webhook emitirá la entrada)
+ *  - no hay ninguna -> {}
+ */
+async function pendingListCheckout(eventId, userId) {
+  const pending = await Order.findOne({
+    eventId: String(eventId),
+    userId: String(userId),
+    channel: 'list',
+    reservationActive: true,
+    status: 'pending',
+  }).lean();
+  if (!pending) return {};
+
+  const now = Date.now();
+  const sessionEnd = pending.stripeSessionExpiresAt ? new Date(pending.stripeSessionExpiresAt).getTime() : null;
+  if (pending.stripeSessionUrl && sessionEnd && sessionEnd - now >= LIST_RESUME_MARGIN_MS) {
+    return { resume: pending };
+  }
+  if (!pending.stripeSessionId && now - new Date(pending.createdAt).getTime() < LIST_SESSION_CREATE_GRACE_MS) {
+    return { busy: true };
+  }
+
+  // Se cierra la sesión en Stripe para que nadie pague la vieja después de
+  // crear la nueva. Si Stripe no la cierra, se mira por qué.
+  if (pending.stripeSessionId && (!sessionEnd || sessionEnd > now)) {
+    try {
+      await stripe.checkout.sessions.expire(pending.stripeSessionId);
+    } catch (expireErr) {
+      let status = null;
+      try {
+        status = (await stripe.checkout.sessions.retrieve(pending.stripeSessionId))?.status || null;
+      } catch (_) {
+        /* sin respuesta de Stripe: no se libera */
+      }
+      if (status !== 'expired') {
+        console.warn('[checkout lista] no se pudo cerrar la sesión pendiente; no se libera', {
+          orderId: String(pending._id),
+          sessionStatus: status,
+          error: expireErr?.message || expireErr,
+        });
+        return { busy: true };
+      }
+    }
+  }
+
+  // Liberación habitual: reclamo atómico de la reserva y releaseOrderStock
+  const claimed = await Order.findOneAndUpdate(
+    { _id: pending._id, reservationActive: true },
+    { $set: { reservationActive: false, status: 'expired' } }
+  );
+  if (claimed) {
+    await releaseOrderStock(claimed);
+    console.log('[checkout lista] checkout pendiente caducado: liberado para crear uno nuevo', String(pending._id));
+  }
+  return { released: true };
+}
 
 async function listCheckout(req, res, body, eventId) {
   const returnUrlParsed = parseReturnUrl(body.returnUrl);
@@ -1230,6 +1320,20 @@ async function listCheckout(req, res, body, eventId) {
 
   // Un checkout de lista caducado de este usuario no debe bloquear uno nuevo
   await sweepExpiredReservations().catch(() => {});
+
+  // 0) ¿Ya tiene un checkout de lista pendiente en este evento? Se RETOMA (con
+  //    su promotor, aunque llegue otro código) sin crear nada ni tocar cupos.
+  const pending = await pendingListCheckout(eventId, user._id);
+  if (pending.resume) {
+    console.log('◆ [checkout lista] checkout retomado:', String(pending.resume._id));
+    return res.json(listCheckoutBody(pending.resume, { resumed: true }));
+  }
+  if (pending.busy) {
+    return res.status(409).json({
+      error: 'list_checkout_pending',
+      message: 'Ya tienes un pago pendiente para esta lista. Termínalo o espera unos minutos a que caduque.',
+    });
+  }
 
   // 1) Las mismas comprobaciones que la lista gratis (mismos códigos de error)
   const c = await checkGuestList({ eventId, user, rawCode: body.listPromoterCode, mode: 'reduced' });
@@ -1392,6 +1496,11 @@ async function listCheckout(req, res, body, eventId) {
 
   order.stripeSessionId = session.id;
   order.sessionMetadata = { ...(session.metadata || {}) };
+  // Para retomarla si vuelve a pulsar comprar
+  order.stripeSessionUrl = session.url || null;
+  order.stripeSessionExpiresAt = new Date(
+    (Number(session.expires_at) || Math.floor((now + LIST_SESSION_MS) / 1000)) * 1000
+  );
   await order.save();
 
   console.log('◆ [checkout lista] Created Checkout Session:', {
@@ -1400,20 +1509,7 @@ async function listCheckout(req, res, body, eventId) {
     promoterId: String(promoter._id),
   });
 
-  return res.json({
-    ok: true,
-    url: session.url,
-    sessionId: session.id,
-    orderId: String(order._id),
-    tier: { tierId: null, name: label, priceEUR: unitCents / 100 },
-    qty: 1,
-    subtotalEUR: unitCents / 100,
-    feeEUR: feeCents / 100,
-    totalEUR: (unitCents + feeCents) / 100,
-    channel: 'list',
-    promoterCode: promoter.code,
-    expiresAt: order.expiresAt,
-  });
+  return res.json(listCheckoutBody(order, { resumed: false }));
 }
 
 router.post('/checkout', anyAuthMw, resolveAppUser, requireOnboarding, checkoutLimiter, async (req, res) => {
