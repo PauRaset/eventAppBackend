@@ -2629,8 +2629,10 @@ router.get("/my-tickets/full", anyAuth, ensureUserId, async (req, res) => {
         // canCancelReservation es false: la baja es DELETE /:id/guest-list.
         channel: t.channel === "list" ? "list" : "general",
         promoterCode: t.promoterCode || null,
+        // Plaza de lista PAGADA: no hay baja desde la app (solo reembolso del club)
         canLeaveList:
-          isOwnerRole && t.channel === "list" && t.status === "issued" && (startMs === null || startMs > now),
+          isOwnerRole && t.channel === "list" && t.status === "issued" && (startMs === null || startMs > now) &&
+          !(Number(ord?.amountEUR) > 0),
         // Campo NUEVO: hoy la app decide el botón "Asignar a alguien" con
         // freeReservation; canAssign añade además las plazas de lista (personales).
         canAssign:
