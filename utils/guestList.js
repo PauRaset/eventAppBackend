@@ -215,7 +215,7 @@ async function validateCode({ eventId, userId, rawCode }) {
   // Lista de pago: gastos de gestión (utils/platformFee.js, como el checkout) y total
   if (listMode(gl) === 'reduced') {
     const priceCents = listPriceCents(gl);
-    const feeCents = computeFeeCents(priceCents, resolveFeeConfig({ event: c.event }));
+    const feeCents = computeFeeCents(priceCents, await resolveFeeConfig({ event: c.event }));
     body.feeEUR = feeCents / 100;
     body.totalEUR = (priceCents + feeCents) / 100;
   }

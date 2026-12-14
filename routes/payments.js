@@ -546,9 +546,9 @@ function directPurchaseState(event) {
   };
 }
 
-/** Comisión (EUR) de UNA entrada de este precio en este evento (utils/platformFee.js). */
-function platformFeeFor(event, priceEUR) {
-  return feeForPriceEUR(priceEUR, resolveFeeConfig({ event })).feeEUR;
+/** Comisión (EUR) de UNA entrada de este precio con esta configuración (utils/platformFee.js). */
+function platformFeeFor(feeCfg, priceEUR) {
+  return feeForPriceEUR(priceEUR, feeCfg).feeEUR;
 }
 
 /** GET /direct/:eventId — página del evento con Open Graph. NO reserva nada. */
@@ -568,8 +568,10 @@ async function renderDirectLanding(req, res) {
   const address = [event.street, event.city].filter(Boolean).join(', ');
   const when = formatEventDate(event.startAt || event.date);
   const imageUrl = resolveEventImageUrl(req, event);
-  // Comisión por opción: depende del precio de cada tanda
-  state.options.forEach((o) => { o.fee = platformFeeFor(event, o.price); });
+  // Comisión por opción: depende del precio de cada tanda (y de la comisión
+  // especial del evento o del club, la misma que cobrará POST /direct)
+  const feeCfg = await resolveFeeConfig({ event });
+  state.options.forEach((o) => { o.fee = platformFeeFor(feeCfg, o.price); });
   const minPrice = state.options.length ? Math.min(...state.options.map((o) => o.price)) : null;
 
   const pageUrl = `${req.protocol}://${req.get('host')}${req.originalUrl}`;
@@ -845,7 +847,7 @@ async function startDirectCheckout(req, res) {
       // Comisión de plataforma POR ENTRADA (utils/platformFee.js): fijo + % del
       // precio unitario, half-up al céntimo. Total = por entrada × qty.
       // Event.platformFeeEUR ya no cuenta.
-      const feeCfg = resolveFeeConfig({ event, club });
+      const feeCfg = await resolveFeeConfig({ event, club });
       const PLATFORM_FEE_CENTS = computeFeeCents(toCents(unit), feeCfg);
       const applicationFee = PLATFORM_FEE_CENTS * qty;
 
@@ -1360,7 +1362,7 @@ async function listCheckout(req, res, body, eventId) {
   if (quota.error) return res.status(quota.error.status).json(quota.error.body);
 
   const ticketTheme = resolveTicketTheme({ event, club });
-  const feeCfg = resolveFeeConfig({ event, club });
+  const feeCfg = await resolveFeeConfig({ event, club });
   const feeCents = computeFeeCents(unitCents, feeCfg);
   const email = usableEmail(req.appUserEmail || user.email);
   const now = Date.now();
@@ -1668,7 +1670,7 @@ router.post('/checkout', anyAuthMw, resolveAppUser, requireOnboarding, checkoutL
     const ticketTheme = resolveTicketTheme({ event, club });
 
     // Comisión POR ENTRADA: idéntica a /direct (utils/platformFee.js)
-    const feeCfg = resolveFeeConfig({ event, club });
+    const feeCfg = await resolveFeeConfig({ event, club });
     const PLATFORM_FEE_CENTS = computeFeeCents(toCents(unit), feeCfg);
     const applicationFee = PLATFORM_FEE_CENTS * qty;
     const feeLineItem =

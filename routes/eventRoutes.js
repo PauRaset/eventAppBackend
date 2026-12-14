@@ -3052,14 +3052,14 @@ router.get("/:id/tiers", optionalUserId, async (req, res) => {
 
     const event = await Event.findById(id)
       .select(
-        "_id price capacity ticketsSold ticketsReserved ticketTiers currency platformFeeEUR accessType salesStart salesEnd"
+        "_id createdBy price capacity ticketsSold ticketsReserved ticketTiers currency platformFeeEUR accessType salesStart salesEnd"
       )
       .lean();
 
     if (!event) return res.status(404).json({ message: "Evento no encontrado" });
 
     // El mismo cálculo de comisión que payments.js (por entrada, según el precio)
-    const feeCfg = resolveFeeConfig({ event });
+    const feeCfg = await resolveFeeConfig({ event });
 
     const activeTiers = (event.ticketTiers || []).filter((t) => t.active !== false);
     const hasTiers = activeTiers.length > 0;
@@ -3161,7 +3161,7 @@ router.get("/:id/tiers/admin", anyAuth, ensureUserId, async (req, res) => {
       return res.status(403).json({ message: "No tienes permiso para ver este evento" });
     }
 
-    const feeCfg = resolveFeeConfig({ event }); // mismo cálculo que payments.js
+    const feeCfg = await resolveFeeConfig({ event }); // mismo cálculo que payments.js
     const tiers = [...(event.ticketTiers || [])]
       .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
       .map((t) => {

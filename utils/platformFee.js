@@ -13,6 +13,11 @@
 // Variables de entorno (opcionales):
 //   PLATFORM_FEE_FIXED_CENTS   fijo por entrada en céntimos (30 por defecto)
 //   PLATFORM_FEE_PERCENT_BPS   porcentaje en puntos básicos: 500 = 5 % (500 por defecto)
+//
+// Comisión ESPECIAL (models/PlatformFeeOverride.js, solo la fija el admin de
+// NightVibe): evento > club > general. resolveFeeConfig es async por eso.
+const mongoose = require('mongoose');
+const PlatformFeeOverride = require('../models/PlatformFeeOverride');
 
 const DEFAULT_FIXED_CENTS = 30;
 const DEFAULT_PERCENT_BPS = 500;
@@ -26,19 +31,48 @@ function envInt(name, def, max = Number.MAX_SAFE_INTEGER) {
   return Number.isSafeInteger(n) && n <= max ? n : def;
 }
 
-/**
- * Configuración de comisión que aplica a una venta: { fixedCents, percentBps, source }.
- * Por ahora SIEMPRE la general (variables de entorno). Recibe el evento y el
- * club para que más adelante (C3) pueda devolver una configuración especial
- * por club o por evento sin cambiar a quien la llama.
- */
-// eslint-disable-next-line no-unused-vars
-function resolveFeeConfig({ event = null, club = null } = {}) {
+/** Comisión general (variables de entorno): { fixedCents, percentBps, source: 'default' }. */
+function defaultFeeConfig() {
   return {
     fixedCents: envInt('PLATFORM_FEE_FIXED_CENTS', DEFAULT_FIXED_CENTS),
     percentBps: envInt('PLATFORM_FEE_PERCENT_BPS', DEFAULT_PERCENT_BPS, MAX_PERCENT_BPS),
     source: 'default',
   };
+}
+
+/** ObjectId de un valor (_id, ObjectId o documento poblado); null si no es válido. */
+function asObjectId(v) {
+  const raw = v && typeof v === 'object' && v._id ? v._id : v;
+  const s = raw ? String(raw) : '';
+  return mongoose.isValidObjectId(s) && /^[a-fA-F0-9]{24}$/.test(s) ? s : null;
+}
+
+/**
+ * Configuración de comisión que aplica a una venta de este evento:
+ * { fixedCents, percentBps, source: 'event' | 'club' | 'default' }.
+ * Prioridad: comisión especial del EVENTO > la del CLUB (clubUserId =
+ * event.createdBy) > general. `club` se acepta por compatibilidad: el club se
+ * identifica siempre por event.createdBy (también si no hay documento Club).
+ * Si el evento no trae createdBy (selects parciales), se lee de la BD.
+ */
+// eslint-disable-next-line no-unused-vars
+async function resolveFeeConfig({ event = null, club = null } = {}) {
+  const eventId = asObjectId(event?._id);
+  let clubUserId = asObjectId(event?.createdBy);
+  if (eventId && !clubUserId) {
+    const Event = mongoose.model('Event');
+    const ev = await Event.findById(eventId).select('createdBy').lean();
+    clubUserId = asObjectId(ev?.createdBy);
+  }
+  const or = [];
+  if (eventId) or.push({ scope: 'event', eventId });
+  if (clubUserId) or.push({ scope: 'club', clubUserId });
+  if (!or.length) return defaultFeeConfig();
+
+  const rows = await PlatformFeeOverride.find({ $or: or }).select('scope fixedCents percentBps').lean();
+  const pick = rows.find((r) => r.scope === 'event') || rows.find((r) => r.scope === 'club');
+  if (!pick) return defaultFeeConfig();
+  return { fixedCents: pick.fixedCents, percentBps: pick.percentBps, source: pick.scope };
 }
 
 /**
@@ -75,15 +109,16 @@ function feeForPriceEUR(priceEUR, cfg) {
   return { feeCents, feeEUR: centsToEur(feeCents) };
 }
 
-/** Lo que se guarda en la orden: solo los números usados (sin `source`). */
+/** Lo que se guarda en la orden: los números usados y de dónde salen (source). */
 function feeConfigSnapshot(cfg) {
-  return { fixedCents: cfg.fixedCents, percentBps: cfg.percentBps };
+  return { fixedCents: cfg.fixedCents, percentBps: cfg.percentBps, source: cfg.source || 'default' };
 }
 
 module.exports = {
   DEFAULT_FIXED_CENTS,
   DEFAULT_PERCENT_BPS,
   resolveFeeConfig,
+  defaultFeeConfig,
   computeFeeCents,
   eurToCents,
   centsToEur,
