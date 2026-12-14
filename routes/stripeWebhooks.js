@@ -12,6 +12,7 @@ try {
 const Event2 = require('../models/Event');
 const Ticket = require('../models/Ticket');
 const { applyRefundEffects } = require('../utils/orderRefund');
+const { restoreListQuotaIfReleased } = require('../utils/guestList');
 const {
   commitOrderStock,
   issueTicketsForOrder,
@@ -221,6 +222,13 @@ router2.post('/', express2.raw({ type: 'application/json' }), async (req, res) =
         return res.json({ ok: true, alreadyIssued: true });
       }
 
+      // Lista de precio reducido pagada DESPUÉS de caducar (sus cupos ya se
+      // liberaron): se acepta y se vuelven a sumar (una sola vez). Órdenes
+      // normales: no hace nada.
+      if (order.channel === 'list') {
+        await restoreListQuotaIfReleased(order);
+      }
+
       // --- Venta, entradas y email: utils/ticketIssuing.js (común con la reserva gratuita) ---
       // Venta contada UNA vez aunque Stripe reintente (Order.stockCommittedAt)
       await commitOrderStock(order, { eventId, qty: usedQty });
@@ -243,6 +251,8 @@ router2.post('/', express2.raw({ type: 'application/json' }), async (req, res) =
         toEmail,
         ticketTheme: ticketThemeResolved,
         tickets: issued.tickets,
+        // Lista de precio reducido: "Lista · CODE" en el email y el PDF (como la lista gratis)
+        seatLabel: order.channel === 'list' && order.promoterCode ? `Lista · ${order.promoterCode}` : '',
         logTag: 'stripe webhook',
         logContext: { sessionId },
       });
