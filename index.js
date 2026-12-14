@@ -1191,6 +1191,7 @@ const configRoutes = require("./routes/configRoutes"); // GET /api/config/public
 const promoterRoutes = require("./routes/promoterRoutes"); // /api/clubs/:clubId/promoters
 const guestListRoutes = require("./routes/guestListRoutes"); // /api/events/:id/guest-list-config
 const publicPromoterRoutes = require("./routes/publicPromoterRoutes"); // GET /api/public/promoters/:slug
+const adminFeeRoutes = require("./routes/adminFeeRoutes"); // comisión especial (solo x-nv-admin-token)
 
 // Compat: clientes antiguos pueden llamar /start|/request|/requests
 // Normalizamos name -> clubName y reenviamos al router en /apply sin perder body
@@ -1224,6 +1225,7 @@ app.use("/api/registration", registrationRoutes); // <-- Y montado AQUÍ
 app.use("/api/clubs", clubRoutes);
 app.use("/api/clubs", promoterRoutes); // promotores del club (rutas nuevas, no pisan clubRoutes)
 app.use("/api/public", publicPromoterRoutes); // página pública del promotor (sin auth)
+app.use("/api/admin/fees", adminFeeRoutes); // 404 si NV_ADMIN_TOKEN no está definida
 app.use("/api/social", socialRoutes);
 app.use("/api/config", configRoutes);
 
