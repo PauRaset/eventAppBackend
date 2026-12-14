@@ -22,6 +22,7 @@ const express = require('express');
 const rateLimit = require('express-rate-limit');
 
 const Event = require('../models/Event');
+const Order = require('../models/Order');
 const Promoter = require('../models/Promoter');
 const GuestListCounter = require('../models/GuestListCounter');
 const { anyAuthWithId } = require('../middlewares/authMiddleware');
@@ -91,16 +92,33 @@ async function loadOwnedEvent(req) {
   return { event };
 }
 
+/** Checkouts de lista de pago aún pendientes en el evento. */
+function hasPendingListCheckout(eventId) {
+  return Order.exists({ eventId: String(eventId), channel: 'list', reservationActive: true, status: 'pending' });
+}
+
+/**
+ * ¿Se puede cambiar entre gratis y de pago? No si ya hay alguien apuntado
+ * (guestList.signedUp > 0) o un checkout de lista pendiente.
+ */
+async function isModeLocked(event) {
+  if (Number(event.guestList?.signedUp || 0) > 0) return true;
+  return !!(await hasPendingListCheckout(event._id));
+}
+
+const MODE_LOCKED_MESSAGE = 'Ya hay gente apuntada a esta lista: no se puede cambiar entre gratis y de pago';
+
 /** Respuesta común de GET y PUT: la lista + los promotores ACTIVOS con sus valores efectivos. */
 async function configResponse(event) {
   const gl = normalizedGuestList(event.guestList);
-  const [promoters, counters] = await Promise.all([
+  const [promoters, counters, modeLocked] = await Promise.all([
     Promoter.find({ clubUserId: event.createdBy, active: true })
       .sort({ name: 1, _id: 1 })
       .collation({ locale: 'es', strength: 1 })
       .select('_id name code payoutType payoutAmount')
       .lean(),
     GuestListCounter.find({ event: event._id }).select('promoter signedUp').lean(),
+    isModeLocked(event),
   ]);
   const exceptions = new Map(gl.promoters.map((p) => [String(p.promoterId), p]));
   const signed = new Map(counters.map((c) => [String(c.promoter), Number(c.signedUp || 0)]));
@@ -108,6 +126,8 @@ async function configResponse(event) {
   return {
     eventId: String(event._id),
     guestList: gl,
+    // true: el portal debe deshabilitar el selector gratis / de pago
+    modeLocked,
     promoters: promoters.map((p) => {
       const ex = exceptions.get(String(p._id));
       const override = ex && ex.capacity !== null ? ex.capacity : null;
@@ -213,6 +233,12 @@ async function validateConfig(body, event) {
   // Modo y precio, sobre cómo quedará la lista (lo guardado + lo que llega)
   const cur = event.guestList || {};
   const mode = set.mode !== undefined ? set.mode : cur.mode || 'free';
+  // Cambiar entre gratis y de pago solo sin nadie apuntado ni pagando
+  // (el precio de una lista de pago sí se puede cambiar: vale para compras nuevas)
+  const modeChange = !!event.guestList && set.mode !== undefined && set.mode !== (cur.mode || 'free');
+  if (modeChange && (await isModeLocked(event))) {
+    return { status: 409, error: 'list_mode_locked', message: MODE_LOCKED_MESSAGE };
+  }
   if (mode === 'free') {
     // Lista gratis: el precio es siempre 0
     if (set.mode !== undefined || set.priceEUR !== undefined || Number(cur.priceEUR || 0) !== 0) set.priceEUR = 0;
@@ -228,7 +254,7 @@ async function validateConfig(body, event) {
       return bad('reduced_requires_event_capacity', 'Una lista de precio reducido siempre ocupa aforo del evento (consumesEventCapacity debe ser true)');
     }
   }
-  return { set };
+  return { set, modeChange };
 }
 
 /* ------------------------------------------------------------------ */
@@ -271,6 +297,9 @@ router.put('/:id/guest-list-config', anyAuthWithId, async (req, res) => {
       if (!Object.keys($set).length) return res.json(await configResponse(event));
       // El cupo no puede quedar por debajo de los apuntados de ESE momento
       if (v.set.capacity > 0) filter['guestList.signedUp'] = { $lte: v.set.capacity };
+      // Cambio de modo: nadie apuntado en ESE momento (cubre también los
+      // checkouts pendientes, que reservan guestList.signedUp)
+      if (v.modeChange) filter['guestList.signedUp'] = { $not: { $gt: 0 } };
       update = { $set };
     }
 
@@ -281,6 +310,7 @@ router.put('/:id/guest-list-config', anyAuthWithId, async (req, res) => {
     if (!updated) {
       const fresh = await Event.findById(event._id).select('guestList').lean();
       const signedUp = Number(fresh?.guestList?.signedUp || 0);
+      if (v.modeChange && signedUp > 0) return fail(res, 409, 'list_mode_locked', MODE_LOCKED_MESSAGE);
       if (v.set.capacity > 0 && v.set.capacity < signedUp) {
         return fail(res, 400, 'capacity_below_signed_up', `El cupo no puede ser menor que los ya apuntados (${signedUp})`, { signedUp });
       }
