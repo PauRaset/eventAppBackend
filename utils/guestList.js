@@ -246,11 +246,15 @@ async function reserveListQuota({ event, promoter, promoterCap, eventCapacity = 
     }
   };
 
-  // 1a) Total de la lista: +1 solo si cabe (con el cupo guardado AHORA en el evento)
+  // 1a) Total de la lista: +1 solo si cabe (con el cupo guardado AHORA en el
+  //     evento) y si la lista sigue en el modo esperado: gratis para 'sell', de
+  //     pago para 'reserve' (el club puede cambiarlo justo entre medias)
+  const paid = eventCapacity === 'reserve';
   const total = await Event.updateOne(
     {
       _id: evId,
       'guestList.enabled': true,
+      'guestList.mode': paid ? 'reduced' : { $in: ['free', null] },
       $or: [
         { 'guestList.capacity': { $not: { $gt: 0 } } },
         { $expr: { $lt: [{ $ifNull: ['$guestList.signedUp', 0] }, '$guestList.capacity'] } },
@@ -258,7 +262,13 @@ async function reserveListQuota({ event, promoter, promoterCap, eventCapacity = 
     },
     { $inc: { 'guestList.signedUp': 1 } }
   );
-  if (!modified(total)) return { error: ERR.full() };
+  if (!modified(total)) {
+    const fresh = await Event.findById(evId).select('guestList.mode').lean();
+    const nowMode = listMode(fresh?.guestList);
+    if (!paid && nowMode === 'reduced') return { error: ERR.requiresPayment() };
+    if (paid && nowMode !== 'reduced') return { error: ERR.isFree() };
+    return { error: ERR.full() };
+  }
   undo.push(() =>
     Event.updateOne({ _id: evId, 'guestList.signedUp': { $gt: 0 } }, { $inc: { 'guestList.signedUp': -1 } })
   );
