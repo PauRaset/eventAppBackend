@@ -12,7 +12,8 @@
 //
 // Lado del usuario de la app (lógica en utils/guestList.js):
 //   GET    /api/events/:id/guest-list/validate?code=XXX
-//   POST   /api/events/:id/guest-list   { code }
+//   POST   /api/events/:id/guest-list   { code }   (solo lista gratis; la de pago,
+//          POST /api/payments/checkout { eventId, listPromoterCode })
 //   DELETE /api/events/:id/guest-list
 // Misma autenticación que /reserve (anyAuth + ensureUserId de eventRoutes, y
 // requireOnboarding para comprobar y apuntarse; darse de baja no lo exige,
@@ -27,7 +28,7 @@ const { anyAuthWithId } = require('../middlewares/authMiddleware');
 const requireOnboarding = require('../middlewares/requireOnboarding');
 const { sessionUser } = requireOnboarding;
 const eventRoutes = require('./eventRoutes');
-const { validateCode, joinGuestList, leaveGuestList } = require('../utils/guestList');
+const { validateCode, joinGuestList, leaveGuestList, MIN_LIST_PRICE_CENTS } = require('../utils/guestList');
 
 const router = express.Router();
 
@@ -142,9 +143,8 @@ async function validateConfig(body, event) {
     set.enabled = b.enabled;
   }
   if (b.mode !== undefined) {
-    if (b.mode === 'reduced') return bad('reduced_mode_not_available', 'Las listas de precio reducido todavía no están disponibles');
-    if (b.mode !== 'free') return bad('invalid_mode', "mode debe ser 'free'");
-    set.mode = 'free';
+    if (b.mode !== 'free' && b.mode !== 'reduced') return bad('invalid_mode', "mode debe ser 'free' o 'reduced'");
+    set.mode = b.mode;
   }
   if (b.priceEUR !== undefined) {
     const n = toNumber(b.priceEUR);
@@ -208,6 +208,25 @@ async function validateConfig(body, event) {
       }
     }
     set.promoters = out;
+  }
+
+  // Modo y precio, sobre cómo quedará la lista (lo guardado + lo que llega)
+  const cur = event.guestList || {};
+  const mode = set.mode !== undefined ? set.mode : cur.mode || 'free';
+  if (mode === 'free') {
+    // Lista gratis: el precio es siempre 0
+    if (set.mode !== undefined || set.priceEUR !== undefined || Number(cur.priceEUR || 0) !== 0) set.priceEUR = 0;
+  } else {
+    // Precio reducido: mínimo 0,50 € (lo mínimo que cobra Stripe)
+    const price = set.priceEUR !== undefined ? set.priceEUR : Number(cur.priceEUR || 0);
+    if (!(Math.round(price * 100) >= MIN_LIST_PRICE_CENTS)) {
+      return bad('invalid_list_price', 'Una lista de precio reducido necesita un precio de al menos 0,50 €');
+    }
+    // La plaza pagada se vende como una entrada (cuenta en el aforo del evento)
+    const consumes = set.consumesEventCapacity !== undefined ? set.consumesEventCapacity : cur.consumesEventCapacity !== false;
+    if (!consumes) {
+      return bad('reduced_requires_event_capacity', 'Una lista de precio reducido siempre ocupa aforo del evento (consumesEventCapacity debe ser true)');
+    }
   }
   return { set };
 }
