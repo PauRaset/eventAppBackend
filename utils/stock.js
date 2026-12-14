@@ -2,6 +2,7 @@
 // Reserva y liberación atómica de stock de entradas.
 const Event = require('../models/Event');
 const Order = require('../models/Order');
+const GuestListCounter = require('../models/GuestListCounter');
 const { syncEventPrice } = require('./tiers');
 const { accessTypeOf } = require('./accessType');
 
@@ -93,11 +94,43 @@ function orderReservationCounted(order) {
 }
 
 /**
+ * Cupos de una orden de lista de PAGO que caduca o falla sin pagarse:
+ * guestList.signedUp −1 y GuestListCounter −1 (como la baja de la lista gratis).
+ * Una sola vez: se reclama listQuotaHeld true -> false. Si la orden ya se ha
+ * pagado (el webhook llegó a la vez), no se libera nada.
+ */
+async function releaseListQuota(order) {
+  const claimed = await Order.findOneAndUpdate(
+    { _id: order._id, channel: 'list', listQuotaHeld: true, status: { $ne: 'paid' } },
+    { $set: { listQuotaHeld: false } }
+  ).lean();
+  if (!claimed) return;
+  await Event.updateOne(
+    { _id: claimed.eventId, 'guestList.signedUp': { $gt: 0 } },
+    { $inc: { 'guestList.signedUp': -1 } }
+  );
+  if (claimed.promoterId) {
+    await GuestListCounter.updateOne(
+      { event: claimed.eventId, promoter: claimed.promoterId, signedUp: { $gt: 0 } },
+      { $inc: { signedUp: -1 } }
+    );
+  }
+}
+
+/**
  * Libera la reserva de una orden con la función que le toca: tanda ->
  * releaseTierStock; sin tanda -> releaseStock, solo si de verdad sumó.
+ * Órdenes de lista de pago: además, sus cupos de lista (releaseListQuota).
  * La orden debe estar ya reclamada (reservationActive -> false) por quien llama.
  */
 async function releaseOrderStock(order) {
+  if (order?.channel === 'list') {
+    try {
+      await releaseListQuota(order);
+    } catch (e) {
+      console.error('[stock] no se pudieron liberar los cupos de lista', String(order._id), e?.message || e);
+    }
+  }
   const qty = order?.reservedQty || 0;
   if (!qty) return;
   if (order.tierId) return releaseTierStock(order.eventId, order.tierId, qty);
