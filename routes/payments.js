@@ -5,12 +5,14 @@ const Order = require('../models/Order');
 const Event = require('../models/Event');
 const Club = require('../models/Club');
 const User = require('../models/User');
-const { reserveStock, releaseStock, sweepExpiredReservations } = require('../utils/stock');
+const { reserveStock, releaseStock, sweepExpiredReservations, releaseOrderStock } = require('../utils/stock');
 const { accessTypeOf } = require('../utils/accessType');
 const { publicDisplayName } = require('../utils/publicName'); // nombres públicos, nunca del teléfono
 // Comisión de NightVibe por entrada (0,30 € + 5 % por defecto). Única fuente:
 // Event.platformFeeEUR ya no se usa para cobrar.
-const { resolveFeeConfig, computeFeeCents, feeForPriceEUR, feeConfigSnapshot } = require('../utils/platformFee');
+const { resolveFeeConfig, computeFeeCents, feeForPriceEUR, feeConfigSnapshot, eurToCents } = require('../utils/platformFee');
+// Lista de promotores de precio reducido (POST /checkout con listPromoterCode)
+const { checkGuestList, reserveListQuota, MIN_LIST_PRICE_CENTS } = require('../utils/guestList');
 
 // Respuesta para eventos gratuitos en las rutas de compra (Stripe no admite 0 €).
 //  free_limited: la plaza se reserva gratis desde la app (POST /api/events/:id/reserve) -> 400
@@ -1198,6 +1200,222 @@ function parseReturnUrl(raw) {
   }
 }
 
+/* ------------------------------------------------------------------
+   Lista de promotores de PRECIO REDUCIDO: POST /api/payments/checkout con
+   listPromoterCode. qty siempre 1, el precio sale de guestList.priceEUR (Mongo)
+   y se ignora tierId. Mismas comprobaciones y cupos que la lista gratis
+   (utils/guestList.js checkGuestList + reserveListQuota); el aforo se RESERVA
+   y el webhook checkout.session.completed lo convierte en venta y emite la
+   entrada (channel 'list' y promotor, copiados de la orden).
+   Caducidad: la sesión de Stripe caduca ANTES que la orden, así el pago
+   siempre llega con la plaza aún reservada (salvo el caso límite de pagar en
+   el último segundo: el webhook lo acepta y repone los cupos).
+------------------------------------------------------------------- */
+// Stripe exige expires_at a 30 min como mínimo: 31 (1 min de margen por relojes)
+const LIST_SESSION_MS = 31 * 60 * 1000;
+// La orden (y sus cupos) vive 9 min más que la sesión: margen para un pago que
+// se completa justo al caducar y para el retraso del webhook
+const LIST_RESERVATION_MS = 40 * 60 * 1000;
+
+async function listCheckout(req, res, body, eventId) {
+  const returnUrlParsed = parseReturnUrl(body.returnUrl);
+  if (returnUrlParsed.error) {
+    return res.status(400).json({ error: 'invalid_return_url', message: returnUrlParsed.error });
+  }
+
+  const user = await User.findById(req.user.id)
+    .select('_id email firebaseUid username displayName entityName entName phoneNumber')
+    .lean();
+  if (!user) return res.status(401).json({ error: 'unauthorized', message: 'Usuario no autenticado' });
+
+  // Un checkout de lista caducado de este usuario no debe bloquear uno nuevo
+  await sweepExpiredReservations().catch(() => {});
+
+  // 1) Las mismas comprobaciones que la lista gratis (mismos códigos de error)
+  const c = await checkGuestList({ eventId, user, rawCode: body.listPromoterCode, mode: 'reduced' });
+  if (c.body) return res.status(c.status).json(c.body);
+  const { event, promoter, promoterCap } = c;
+  const gl = event.guestList;
+
+  // 2) Club y cuenta de Stripe (igual que la compra normal)
+  const resolved = await resolveStripeClub(event);
+  if (resolved.error) {
+    return res.status(400).json({ error: 'club_not_ready', message: resolved.error });
+  }
+  const { club, clubId } = resolved;
+
+  // 3) Precio de la lista. ⚠️ SIEMPRE de Mongo, nunca del body.
+  const unitCents = eurToCents(Number(gl.priceEUR));
+  if (!(unitCents >= MIN_LIST_PRICE_CENTS)) {
+    return res.status(400).json({ error: 'list_not_available', message: 'Este evento no tiene lista disponible' });
+  }
+  const label = `Lista · ${promoter.code}`;
+
+  // 4) Cupos atómicos: lista, promotor y aforo (reservado)
+  const quota = await reserveListQuota({ event, promoter, promoterCap, eventCapacity: 'reserve' });
+  if (quota.error) return res.status(quota.error.status).json(quota.error.body);
+
+  const ticketTheme = resolveTicketTheme({ event, club });
+  const feeCfg = resolveFeeConfig({ event, club });
+  const feeCents = computeFeeCents(unitCents, feeCfg);
+  const email = usableEmail(req.appUserEmail || user.email);
+  const now = Date.now();
+
+  // 5) Orden pendiente (el índice único parcial impide dos checkouts a la vez)
+  let order;
+  try {
+    order = await Order.create({
+      channel: 'list',
+      promoterId: promoter._id,
+      promoterCode: promoter.code,
+      buyerName: publicDisplayName(user),
+      freeReservation: false,
+      userId: String(user._id),
+      email,
+      eventId: String(event._id),
+      clubId,
+      qty: 1,
+      amountEUR: unitCents / 100,
+      currency: 'eur',
+      subtotalCents: unitCents,
+      applicationFeeCents: feeCents,
+      destinationAccount: club.stripeAccountId,
+      feeConfig: feeConfigSnapshot(feeCfg),
+      tierId: null,
+      tierName: '',
+      items: [{ ticketTypeId: null, name: label, unitAmount: unitCents, qty: 1, currency: 'eur' }],
+      status: 'pending',
+      reservedQty: 1,
+      reservationActive: true,
+      reservationCounted: quota.reservationCounted,
+      expiresAt: new Date(now + LIST_RESERVATION_MS),
+      listQuotaHeld: true,
+    });
+  } catch (orderErr) {
+    await quota.rollback();
+    if (orderErr?.code === 11000) {
+      return res.status(409).json({
+        error: 'list_checkout_pending',
+        message: 'Ya tienes un pago pendiente para esta lista. Termínalo o espera unos minutos a que caduque.',
+      });
+    }
+    throw orderErr;
+  }
+
+  const eventImageUrl = resolveEventImageUrl(req, event);
+  const descriptionParts = [event.title || 'Evento NightVibe'];
+  if (event.city) descriptionParts.push(event.city);
+  if (event.date) descriptionParts.push(new Date(event.date).toLocaleDateString('es-ES'));
+
+  const returnUrl = returnUrlParsed.value;
+  const successUrl = returnUrl
+    ? withParams(returnUrl, 'status=success&sid={CHECKOUT_SESSION_ID}')
+    : `${process.env.APP_BASE_URL}/purchase/success?sid={CHECKOUT_SESSION_ID}`;
+  const cancelUrl = returnUrl
+    ? withParams(returnUrl, `status=cancelled&eventId=${String(event._id)}`)
+    : `${process.env.APP_BASE_URL}/event/${String(event._id)}?cancelled=1`;
+
+  // 6) Sesión de Stripe: misma estructura que la compra normal
+  let session;
+  try {
+    session = await stripe.checkout.sessions.create({
+      mode: 'payment',
+      locale: 'es',
+      line_items: [
+        {
+          price_data: {
+            currency: 'eur',
+            unit_amount: unitCents,
+            product_data: {
+              name: label,
+              description: descriptionParts.join(' • '),
+              ...(eventImageUrl ? { images: [eventImageUrl] } : {}),
+              metadata: { eventId: String(event._id), ticketTheme, channel: 'list', promoterCode: promoter.code },
+            },
+          },
+          quantity: 1,
+        },
+        ...(feeCents > 0
+          ? [
+              {
+                price_data: {
+                  currency: 'eur',
+                  unit_amount: feeCents,
+                  product_data: { name: 'Gastos de gestión · NightVibe' },
+                },
+                quantity: 1,
+              },
+            ]
+          : []),
+      ],
+      success_url: successUrl,
+      cancel_url: cancelUrl,
+      ...(email ? { customer_email: email } : {}),
+      metadata: {
+        eventId: String(event._id),
+        orderId: String(order._id),
+        userId: String(user._id),
+        clubId: String(clubId),
+        ticketTheme,
+        qty: '1',
+        perTicketFeeCents: String(feeCents),
+        feeLineAdded: feeCents > 0 ? '1' : '0',
+        channel: 'list',
+        promoterId: String(promoter._id),
+        promoterCode: promoter.code,
+      },
+      allow_promotion_codes: false,
+      // Caduca ANTES que la orden (LIST_SESSION_MS < LIST_RESERVATION_MS)
+      expires_at: Math.floor((now + LIST_SESSION_MS) / 1000),
+      automatic_tax: { enabled: false },
+      payment_intent_data: {
+        application_fee_amount: feeCents,
+        transfer_data: { destination: club.stripeAccountId },
+        on_behalf_of: club.stripeAccountId,
+      },
+    });
+  } catch (stripeErr) {
+    // Una sola liberación: aforo reservado y cupos de lista (releaseOrderStock)
+    await Order.updateOne(
+      { _id: order._id, reservationActive: true },
+      { $set: { reservationActive: false, status: 'failed' } }
+    ).catch(() => {});
+    await releaseOrderStock({ ...order.toObject(), status: 'failed', reservationActive: false }).catch((e) =>
+      console.error('[checkout lista] no se pudo liberar la reserva:', e?.message || e)
+    );
+    console.error('[checkout lista] error Stripe:', stripeErr?.raw || stripeErr);
+    return res.status(500).json({
+      error: 'stripe_error',
+      message: stripeErr?.raw?.message || 'No se pudo iniciar el pago',
+    });
+  }
+
+  order.stripeSessionId = session.id;
+  order.sessionMetadata = { ...(session.metadata || {}) };
+  await order.save();
+
+  console.log('◆ [checkout lista] Created Checkout Session:', {
+    orderId: String(order._id),
+    sessionId: session.id,
+    promoterId: String(promoter._id),
+  });
+
+  return res.json({
+    ok: true,
+    url: session.url,
+    sessionId: session.id,
+    orderId: String(order._id),
+    tier: { tierId: null, name: label, priceEUR: unitCents / 100 },
+    qty: 1,
+    subtotalEUR: unitCents / 100,
+    feeEUR: feeCents / 100,
+    totalEUR: (unitCents + feeCents) / 100,
+    channel: 'list',
+    promoterCode: promoter.code,
+    expiresAt: order.expiresAt,
+  });
+}
+
 router.post('/checkout', anyAuthMw, resolveAppUser, requireOnboarding, checkoutLimiter, async (req, res) => {
   // 1) Limpieza perezosa de reservas caducadas (no bloqueante)
   sweepExpiredReservations().catch(() => {});
@@ -1207,6 +1425,11 @@ router.post('/checkout', anyAuthMw, resolveAppUser, requireOnboarding, checkoutL
     const eventId = typeof body.eventId === 'string' ? body.eventId.trim() : '';
     if (!mongoose.isValidObjectId(eventId)) {
       return res.status(400).json({ error: 'invalid_event', message: 'eventId inválido' });
+    }
+
+    // Lista de promotores de precio reducido: flujo propio (qty 1, precio de la lista)
+    if (body.listPromoterCode !== undefined && body.listPromoterCode !== null && body.listPromoterCode !== '') {
+      return await listCheckout(req, res, body, eventId);
     }
 
     const qty = body.qty === undefined || body.qty === null || body.qty === '' ? 1 : Number(body.qty);
