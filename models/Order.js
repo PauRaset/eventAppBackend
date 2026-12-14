@@ -122,6 +122,10 @@ const OrderSchema = new mongoose.Schema(
     //           así se paga, el webhook los vuelve a sumar (restoreListQuotaIfReleased)
     //   null  = no aplica (órdenes normales y plazas de lista gratis)
     listQuotaHeld: { type: Boolean, default: null },
+    // Checkout de lista de pago: URL y caducidad de su sesión de Stripe, para
+    // RETOMARLA si el usuario vuelve a pulsar comprar (routes/payments.js)
+    stripeSessionUrl:       { type: String, default: null },
+    stripeSessionExpiresAt: { type: Date,   default: null },
 
     sessionMetadata:  { type: Object, default: {} },
     paymentMethod:    { type: String, default: null },
