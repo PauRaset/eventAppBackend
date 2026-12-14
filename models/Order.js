@@ -44,7 +44,8 @@ const OrderSchema = new mongoose.Schema(
     // null en órdenes anteriores al modelo de comisiones y en las gratuitas.
     feeConfig: {
       type: new mongoose.Schema(
-        { fixedCents: { type: Number }, percentBps: { type: Number } },
+        // source: 'default' | 'club' | 'event' (comisión especial, models/PlatformFeeOverride.js)
+        { fixedCents: { type: Number }, percentBps: { type: Number }, source: { type: String } },
         { _id: false }
       ),
       default: null,
