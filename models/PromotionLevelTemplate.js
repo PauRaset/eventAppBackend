@@ -167,6 +167,11 @@ const PromotionLevelTemplateSchema = new Schema(
     // Control de visibilidad en la app
     visibleInApp: { type: Boolean, default: true },
 
+    // Apta para menores (fase M1). Un menor de 18 (edad de HOY) solo ve y solo
+    // puede completar o canjear los niveles con minorsAllowed: true (con
+    // ONBOARDING_ENFORCED=true). Por defecto false: los premios suelen ser alcohol.
+    minorsAllowed: { type: Boolean, default: false },
+
     // Versión por si quieres migraciones futuras
     version: { type: Number, default: 1 },
   },

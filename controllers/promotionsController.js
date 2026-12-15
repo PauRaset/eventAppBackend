@@ -21,6 +21,11 @@ const {
   PHOTO_CRITERIA_EXCLUDE_MAX_LENGTH,
 } = require('../utils/photoMissions');
 
+// Promociones aptas para menores (M1), con el modo ONBOARDING_ENFORCED
+const { isMinorToday } = require('../utils/eventAge');
+const { onboardingMode } = require('../utils/onboarding');
+const { applyMode } = require('../middlewares/requireOnboarding');
+
 // Opcionales (si existen en tu backend)
 let UserModel = null;
 let ClubModel = null;
@@ -404,6 +409,8 @@ function normalizeLevelInput(level = {}, idx = 0) {
     status,
     active,
     visibleInApp: typeof level.visibleInApp === 'boolean' ? level.visibleInApp : true,
+    // Apta para menores (M1): solo un booleano; si no, false
+    minorsAllowed: level.minorsAllowed === true,
     version: Number.isFinite(Number(level.version)) ? Number(level.version) : 1,
   };
 }
@@ -423,6 +430,7 @@ function serializeLevelDoc(doc) {
     status: obj.status || (obj.active ? 'active' : 'paused'),
     active: !!obj.active,
     visibleInApp: obj.visibleInApp !== false,
+    minorsAllowed: obj.minorsAllowed === true,
     version: obj.version || 1,
     missions: Array.isArray(obj.missions)
       ? obj.missions
@@ -1157,6 +1165,47 @@ async function withAccumulatedApplied(progress, userId, clubId) {
   }
 }
 
+/* ------------------------------------------------------------------
+   PROMOCIONES Y MENORES (M1)
+   Un menor de 18 (edad de HOY) solo ve y solo puede completar o canjear los
+   niveles con minorsAllowed: true. ONBOARDING_ENFORCED:
+     false  no se filtra nada
+     log    no se filtra, pero se registra lo que se habría ocultado/bloqueado
+     true   se filtra (GET) y 403 { error: 'promotion_age_restricted' } (redeem, claims)
+   Sin fecha de nacimiento: con true se trata como menor (no se puede
+   demostrar que no lo es); con log se registra. Clubs: nunca.
+------------------------------------------------------------------- */
+/** Números de nivel aptos para menores según las plantillas del club. */
+function minorsAllowedLevels(templates) {
+  return new Set((templates || []).filter((t) => t && t.minorsAllowed === true).map((t) => Number(t.levelNumber)));
+}
+
+/** ¿Es (o puede ser) menor? 'minor' | 'unknown' | null (adulto, club o sin usuario) */
+function minorStatus(user) {
+  if (onboardingMode() === 'false' || !user || user.role === 'club') return null;
+  const m = isMinorToday(user);
+  if (m === false) return null;
+  return m === null ? 'unknown' : 'minor';
+}
+
+/**
+ * ¿Hay que aplicar la restricción a este usuario? Solo se llama cuando algo
+ * quedaría oculto o bloqueado. En log registra y devuelve false.
+ */
+function enforceMinorRestriction(req, user, status, extra = {}) {
+  if (!status) return false;
+  const reason = { error: status === 'unknown' ? 'age_unknown' : 'promotion_age_restricted', ...extra };
+  return !!applyMode(req, user, reason, 'self');
+}
+
+/** 403 si este nivel no es apto para menores y el usuario lo es (o no se sabe). */
+function promotionAgeBlocked(req, user, templates, levelNumber) {
+  const status = minorStatus(user);
+  if (!status) return false;
+  if (minorsAllowedLevels(templates).has(Number(levelNumber))) return false;
+  return enforceMinorRestriction(req, user, status);
+}
+
 exports.getMyPromotions = async (req, res) => {
   try {
     const { mongoUser } = await getAuthUser(req);
@@ -1203,6 +1252,19 @@ exports.getMyPromotions = async (req, res) => {
       doc = await withAccumulatedApplied(doc, mongoUser._id, clubId);
     }
 
+      // Menores (M1): solo los niveles aptos. Si no queda ninguno, el club no sale.
+      let visibleLevel = () => true;
+      const ageStatus = minorStatus(mongoUser);
+      if (ageStatus && Array.isArray(doc.levels)) {
+        const allowed = minorsAllowedLevels(templates);
+        const hidden = doc.levels.some((l) => !allowed.has(Number(l.levelNumber)));
+        if (hidden && enforceMinorRestriction(req, mongoUser, ageStatus)) {
+          visibleLevel = (l) => allowed.has(Number(l.levelNumber));
+          if (!doc.levels.some(visibleLevel)) continue;
+        }
+      }
+      const currentHidden = !visibleLevel({ levelNumber: doc.currentLevel || 1 });
+
       promotions.push({
         id: doc._id.toString(),
         clubId: clubId || null,
@@ -1219,12 +1281,12 @@ exports.getMyPromotions = async (req, res) => {
         description:
           doc.pendingClaimsCount > 0
             ? `Tienes ${doc.pendingClaimsCount} validación(es) pendiente(s)`
-            : (doc.currentRewardTitle ? `Premio: ${doc.currentRewardTitle}` : ''),
+            : (doc.currentRewardTitle && !currentHidden ? `Premio: ${doc.currentRewardTitle}` : ''),
 
         pendingClaimsCount: Number(doc.pendingClaimsCount || 0),
 
         levels: Array.isArray(doc.levels)
-          ? doc.levels.map((level) => ({
+          ? doc.levels.filter(visibleLevel).map((level) => ({
               levelNumber: Number(level.levelNumber || 1),
               order: Number(level.order || level.levelNumber || 1),
               title: level.title || `Nivel ${level.levelNumber || 1}`,
@@ -1313,6 +1375,16 @@ exports.getClubLevelsForUser = async (req, res) => {
     await progress.save();
     progress = await withAccumulatedApplied(progress, mongoUser._id, clubId);
 
+    // Menores (M1): solo los niveles aptos
+    let visibleLevel = () => true;
+    const ageStatus = minorStatus(mongoUser);
+    if (ageStatus && Array.isArray(progress.levels)) {
+      const allowed = minorsAllowedLevels(templates);
+      if (progress.levels.some((l) => !allowed.has(Number(l.levelNumber))) && enforceMinorRestriction(req, mongoUser, ageStatus)) {
+        visibleLevel = (l) => allowed.has(Number(l.levelNumber));
+      }
+    }
+
     return res.json({
       ok: true,
       clubId,
@@ -1320,7 +1392,7 @@ exports.getClubLevelsForUser = async (req, res) => {
       currentProgress: progress.currentProgress,
       pendingClaimsCount: progress.pendingClaimsCount || 0,
       levels: Array.isArray(progress.levels)
-        ? progress.levels.map((level) => ({
+        ? progress.levels.filter(visibleLevel).map((level) => ({
             ...level.toObject(),
             rewardRedeemed: level.rewardRedeemed === true,
             rewardRedeemedAt: level.rewardRedeemedAt || null,
@@ -1380,6 +1452,11 @@ exports.createClaim = async (req, res) => {
     const level = findLevel(progress, levelNumber);
     if (!level) {
       return res.status(404).json({ ok: false, error: 'Level not found in progress' });
+    }
+
+    // Menores (M1): solo niveles aptos
+    if (promotionAgeBlocked(req, mongoUser, templates, level.levelNumber)) {
+      return res.status(403).json({ ok: false, error: 'promotion_age_restricted', message: 'Esta promoción no está disponible para menores de 18 años' });
     }
 
     const mission = findMission(level, missionKey);
@@ -1724,6 +1801,11 @@ exports.redeemCurrentLevelReward = async (req, res) => {
       return res.status(404).json({ ok: false, error: 'Current level not found' });
     }
 
+    // Menores (M1): solo premios de niveles aptos
+    if (promotionAgeBlocked(req, freshUserDoc || mongoUser, templates, level.levelNumber)) {
+      return res.status(403).json({ ok: false, error: 'promotion_age_restricted', message: 'Esta promoción no está disponible para menores de 18 años' });
+    }
+
     // Progreso recalculado (no el guardado): un nivel sin misiones recién
     // alcanzado puede tener guardado 0 de cuando estaba bloqueado.
     if (computeLevelProgress(level) < 1 || !isLevelFullyCompleted(level)) {
@@ -1996,6 +2078,7 @@ exports.upsertClubLevel = async (req, res) => {
             status: prev.status,
             active: prev.active,
             visibleInApp: prev.visibleInApp,
+            minorsAllowed: prev.minorsAllowed === true,
             version: prev.version,
             missions: prev.missions,
           }
@@ -2105,6 +2188,15 @@ exports.upsertClubLevelOverrides = async (req, res) => {
     }
 
     const current = await ensureClubTemplates(clubId);
+
+    // minorsAllowed (M1): si el portal no lo manda en un nivel, se conserva el
+    // que tenía (un portal antiguo no lo pone a false sin querer).
+    const prevMinors = new Map(current.map((d) => [Number(d.levelNumber), d.minorsAllowed === true]));
+    payloadLevels.forEach((level, idx) => {
+      if (typeof level?.minorsAllowed !== 'boolean') {
+        docsToInsert[idx].minorsAllowed = prevMinors.get(Number(docsToInsert[idx].levelNumber)) === true;
+      }
+    });
 
     // Claves de misión ESTABLES: se conservan las que ya había (por _id o por
     // nivel + tipo + orden) aunque el portal no mande el _id de las misiones.
