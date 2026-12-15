@@ -1085,6 +1085,8 @@ const mongoose = require('mongoose');
 const { anyAuth: anyAuthMw } = require('../middlewares/authMiddleware');
 // Alta completa + edad mínima (solo con ONBOARDING_ENFORCED=true). No se usa en /direct (web sin app).
 const requireOnboarding = require('../middlewares/requireOnboarding');
+// Edad mínima del evento y del tramo con alcohol (M1), con el modo ONBOARDING_ENFORCED
+const { eventAgeBlock } = require('../middlewares/requireEventAge');
 
 const MAX_QTY_APP = 10;
 
@@ -1343,6 +1345,10 @@ async function listCheckout(req, res, body, eventId) {
   const c = await checkGuestList({ eventId, user, rawCode: body.listPromoterCode, mode: 'reduced' });
   if (c.body) return res.status(c.status).json(c.body);
   const { event, promoter, promoterCap } = c;
+
+  // 1b) Edad mínima del evento (M1). La lista no es un tramo: sin alcohol propio.
+  const ageBlock = await eventAgeBlock(req, { userId: user._id, event });
+  if (ageBlock) return res.status(403).json(ageBlock);
   const gl = event.guestList;
 
   // 2) Club y cuenta de Stripe (igual que la compra normal)
@@ -1615,6 +1621,11 @@ router.post('/checkout', anyAuthMw, resolveAppUser, requireOnboarding, checkoutL
 
     const tierId = tier ? tier.tierId : null;
     const tierName = tier ? tier.name : null;
+
+    // 5-bis) Edad mínima del evento y, si el tramo lleva alcohol, 18 (M1).
+    // Antes de reservar nada.
+    const ageBlock = await eventAgeBlock(req, { userId: req.user.id, event, tier });
+    if (ageBlock) return res.status(403).json(ageBlock);
 
     // 5a) Tope de entradas reservadas a la vez por usuario en este evento
     const alreadyReserved = await activeReservedQty({ eventId: String(event._id), userId: String(req.user.id) });

@@ -30,6 +30,7 @@ const { sellStockDirect, releaseSoldStock, capacityRemaining, reserveStock, rele
 const { resolveFeeConfig, computeFeeCents, eurToCents } = require('./platformFee');
 const { issueTicketsForOrder, sendOrderTicketsEmail } = require('./ticketIssuing');
 const { publicDisplayName } = require('./publicName');
+const { eventMinAge } = require('./eventAge');
 
 const HEX24 = /^[a-fA-F0-9]{24}$/;
 // Sin endAt, un evento termina 12 h después de empezar (como /reserve y el check-in)
@@ -211,6 +212,8 @@ async function validateCode({ eventId, userId, rawCode }) {
     priceEUR: Number(gl.priceEUR) || 0,
     closesAt: gl.closesAt || null,
     spotsLeft: c.spotsLeft,
+    // Edad mínima del evento (M1): la app la enseña antes de apuntarse
+    minAge: eventMinAge(c.event),
   };
   // Lista de pago: gastos de gestión (utils/platformFee.js, como el checkout) y total
   if (listMode(gl) === 'reduced') {

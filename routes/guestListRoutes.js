@@ -27,6 +27,8 @@ const Promoter = require('../models/Promoter');
 const GuestListCounter = require('../models/GuestListCounter');
 const { anyAuthWithId } = require('../middlewares/authMiddleware');
 const requireOnboarding = require('../middlewares/requireOnboarding');
+// Edad mínima del evento (M1): validar y apuntarse. Darse de baja (DELETE) no la exige.
+const requireEventAge = require('../middlewares/requireEventAge');
 const { sessionUser } = requireOnboarding;
 const eventRoutes = require('./eventRoutes');
 const { validateCode, joinGuestList, leaveGuestList, MIN_LIST_PRICE_CENTS } = require('../utils/guestList');
@@ -351,7 +353,7 @@ const ipLimiter = rateLimit({
 const userAuth = [eventRoutes.anyAuth, eventRoutes.ensureUserId];
 const send = (res, r) => res.status(r.status).json(r.body);
 
-router.get('/:id/guest-list/validate', ...userAuth, requireOnboarding, userLimiter, ipLimiter, async (req, res) => {
+router.get('/:id/guest-list/validate', ...userAuth, requireOnboarding, requireEventAge(), userLimiter, ipLimiter, async (req, res) => {
   try {
     return send(res, await validateCode({ eventId: req.params.id, userId: req.user.id, rawCode: req.query.code }));
   } catch (err) {
@@ -360,7 +362,7 @@ router.get('/:id/guest-list/validate', ...userAuth, requireOnboarding, userLimit
   }
 });
 
-router.post('/:id/guest-list', ...userAuth, requireOnboarding, userLimiter, ipLimiter, async (req, res) => {
+router.post('/:id/guest-list', ...userAuth, requireOnboarding, requireEventAge(), userLimiter, ipLimiter, async (req, res) => {
   try {
     const rawCode = req.body && typeof req.body === 'object' ? req.body.code : undefined;
     return send(res, await joinGuestList({ eventId: req.params.id, userId: req.user.id, rawCode }));

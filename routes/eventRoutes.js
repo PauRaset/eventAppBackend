@@ -125,6 +125,11 @@ const authenticateToken = require("../middlewares/authMiddleware");
 const requireOnboarding = require("../middlewares/requireOnboarding");
 const { sessionUser: onboardingSessionUser, onboardingUserById, checkOnboarding, applyMode } = requireOnboarding;
 const { onboardingMode } = require("../utils/onboarding");
+// Edad mínima del evento / tramo con alcohol (fase M1, mismo interruptor ONBOARDING_ENFORCED)
+const requireEventAge = require("../middlewares/requireEventAge");
+const { eventAgeBlock, enforceAge, EVENT_AGE_FIELDS } = requireEventAge;
+const eventAge = require("../utils/eventAge");
+const { ageInfo } = eventAge;
 
 // Inicializa firebase-admin (y permite usar admin directamente)
 require("../middlewares/firebaseAdmin");
@@ -4323,7 +4328,8 @@ function usableEmailForTickets(email) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) ? e : null;
 }
 
-router.post("/:id/reserve", anyAuth, ensureUserId, requireOnboarding, reserveLimiter, async (req, res) => {
+// + edad mínima del evento (M1). Cancelar la reserva (DELETE) no la exige.
+router.post("/:id/reserve", anyAuth, ensureUserId, requireOnboarding, requireEventAge(), reserveLimiter, async (req, res) => {
   const eventId = String(req.params.id || "");
   try {
     if (!mongoose.isValidObjectId(eventId)) {
@@ -4522,9 +4528,9 @@ function updateModified(r) {
   return Number(r?.nModified ?? r?.modifiedCount ?? 0) > 0;
 }
 
-// /attend alterna marcar y desmarcar: el alta solo se exige para MARCAR. Quien
-// ya está en attendees puede desmarcarse siempre (aunque le falte el alta o
-// MIN_AGE haya subido).
+// /attend alterna marcar y desmarcar: el alta (y la edad mínima del evento, M1)
+// solo se exigen para MARCAR. Quien ya está en attendees puede desmarcarse
+// siempre (aunque le falte el alta, MIN_AGE haya subido o no llegue a la edad).
 async function requireOnboardingToAttend(req, res, next) {
   try {
     const id = String(req.params.id || "");
@@ -4535,7 +4541,9 @@ async function requireOnboardingToAttend(req, res, next) {
   } catch (_) {
     // ante la duda, se aplica el control normal
   }
-  return requireOnboarding(req, res, next);
+  // Para MARCAR: el alta y, después, la edad mínima del evento (M1)
+  const checkEventAge = requireEventAge();
+  return requireOnboarding(req, res, (err) => (err ? next(err) : checkEventAge(req, res, next)));
 }
 
 router.post("/:id/attend", anyAuth, ensureUserId, requireOnboardingToAttend, async (req, res) => {
