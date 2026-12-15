@@ -851,8 +851,8 @@ async function _eventBelongsToClub(ev, club) {
  * Check-in (M1), SOLO informativo para el portero: edad del titular de la
  * entrada en la fecha del evento. Titular: el usuario asignado; si no, quien
  * la reclamó; si no (y no está asignada por enlace a otra persona), el
- * comprador. -> {} (adulto, sin titular o sin fecha) | { minorAge } |
- * { minorAge, ageRestricted: true } (no llega a la edad mínima del evento).
+ * comprador. -> {} (adulto, sin titular o sin fecha) | { minorAge, minAge } |
+ * { minorAge, minAge, ageRestricted: true } (no llega a la edad mínima del evento).
  * Nunca cambia el resultado del check-in: ante cualquier error, {}.
  */
 async function _checkinAgeFields(ticket, ev) {
@@ -870,9 +870,11 @@ async function _checkinAgeFields(ticket, ev) {
     if (!holder || holder.role === "club") return {};
     const age = eventAge.ageAtEvent(holder, ev);
     if (age === null || age >= eventAge.ADULT_AGE) return {};
+    const minAge = eventAge.eventMinAge(ev);
     return {
       minorAge: age,
-      ...(age < eventAge.eventMinAge(ev) ? { ageRestricted: true } : {}),
+      minAge, // edad mínima del evento (sin el campo = 18)
+      ...(age < minAge ? { ageRestricted: true } : {}),
     };
   } catch (e) {
     console.warn("[checkin] edad del titular no disponible:", e?.message || e);
