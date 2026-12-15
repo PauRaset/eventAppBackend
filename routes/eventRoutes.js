@@ -2576,7 +2576,8 @@ router.get("/my-tickets/full", anyAuth, ensureUserId, async (req, res) => {
     const [events, orders] = await Promise.all([
       Event.find({ _id: { $in: eventIds } })
         // accessType/price/capacity: para accessInfo (tipo de acceso del evento)
-        .select("_id title image startAt endAt date city street ticketTiers.tierId ticketTiers.name ticketTiers.priceEUR club createdBy accessType price capacity")
+        // minAge/containsAlcohol: edad del evento y tramo con alcohol (M1)
+        .select("_id title image startAt endAt date city street ticketTiers.tierId ticketTiers.name ticketTiers.priceEUR ticketTiers.containsAlcohol club createdBy accessType price capacity minAge")
         .lean(),
       Order.find({ _id: { $in: orderIds } })
         .select("_id amountEUR currency qty tierName items.ticketTypeId items.unitAmount freeReservation status")
@@ -2640,6 +2641,10 @@ router.get("/my-tickets/full", anyAuth, ensureUserId, async (req, res) => {
         checkedInAt: t.checkedInAt || null,
         ticketTypeId: t.ticketTypeId || null,
         tierName: tier?.name || ord?.tierName || null,
+        // Edad (M1): mínima del evento (sin el campo = 18; null sin evento) y
+        // si el tramo de esta entrada lleva alcohol (exige 18)
+        minAge: ev ? eventAge.eventMinAge(ev) : null,
+        containsAlcohol: eventAge.tierHasAlcohol(tier),
         event: ev
           ? {
               _id: String(ev._id),
