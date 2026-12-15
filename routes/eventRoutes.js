@@ -1765,10 +1765,16 @@ router.post("/", anyAuth, ensureUserId, upload.single("image"), async (req, res)
     if (access.problem) return res.status(400).json(access.problem);
     newEvent.accessType = access.accessType;
 
+    // Edad mínima (M1): 16, 18 o 21. Sin ella el evento es +18.
+    const minAgeInput = eventAge.parseEventMinAgeInput(req.body.minAge);
+    if (minAgeInput.problem) return res.status(400).json(minAgeInput.problem);
+    if (minAgeInput.value !== undefined) newEvent.minAge = minAgeInput.value;
+
     const savedEvent = await newEvent.save();
     res.status(201).json({
       ...savedEvent.toObject(),
       ...accessInfo(savedEvent),
+      ...ageInfo(savedEvent), // minAge (sin el campo = 18)
       ...eventAvailability(savedEvent), // soldOut + spotsLeft (sin consultas extra)
       qrPayload: `NV_EVENT:${savedEvent._id}:${savedEvent.qrToken}`,
     });
@@ -1818,6 +1824,7 @@ router.get("/mine", anyAuth, ensureUserId, async (req, res) => {
         ...event,
         imageUrl: absUrlFromUpload(req, event.image),
         ...accessInfo(event), // accessType + requiresTicket (la app no interpreta precios)
+        ...ageInfo(event), // minAge (sin el campo = 18)
         ...eventAvailability(event), // soldOut + spotsLeft (sin consultas extra)
         ...publicGuestListField(event), // lista de promotores: solo la parte pública
         photos,
@@ -1860,6 +1867,7 @@ router.get("/", optionalUserId, async (req, res) => {
         ...event,
         imageUrl: absUrlFromUpload(req, event.image),
         ...accessInfo(event), // accessType + requiresTicket (la app no interpreta precios)
+        ...ageInfo(event), // minAge (sin el campo = 18)
         ...eventAvailability(event), // soldOut + spotsLeft (sin consultas extra)
         ...publicGuestListField(event), // lista de promotores: solo la parte pública
         photos,
@@ -1897,6 +1905,7 @@ function formatEventCard(req, event) {
     ...event,
     imageUrl: absUrlFromUpload(req, event.image),
     ...accessInfo(event), // accessType + requiresTicket (la app no interpreta precios)
+    ...ageInfo(event), // minAge (sin el campo = 18)
     ...eventAvailability(event), // soldOut + spotsLeft (sin consultas extra)
     ...publicGuestListField(event), // lista de promotores: solo la parte pública
     photos,
@@ -1958,6 +1967,7 @@ router.get("/search", optionalUserId, async (req, res) => {
         ...event,
         imageUrl: absUrlFromUpload(req, event.image),
         ...accessInfo(event), // accessType + requiresTicket (la app no interpreta precios)
+        ...ageInfo(event), // minAge (sin el campo = 18)
         ...eventAvailability(event), // soldOut + spotsLeft (sin consultas extra)
         ...publicGuestListField(event), // lista de promotores: solo la parte pública
         photos,
@@ -2039,6 +2049,7 @@ router.get("/map", optionalUserId, async (req, res) => {
       ticketTiers: 1,
       salesStart: 1, // availability: "aún no a la venta" / "venta terminada"
       salesEnd: 1,
+      minAge: 1, // ageInfo
     };
 
     const events = await Event.find(filter, projection).lean();
@@ -2061,6 +2072,7 @@ router.get("/map", optionalUserId, async (req, res) => {
       clubId: e.clubId,
       attendeesCount: Array.isArray(e.attendees) ? e.attendees.length : 0,
       ...accessInfo(e),
+      ...ageInfo(e), // minAge (sin el campo = 18)
       ...eventAvailability(e), // soldOut + spotsLeft (sin consultas extra)
     }));
 
@@ -3192,11 +3204,16 @@ router.get("/:id/tiers", optionalUserId, async (req, res) => {
 
     const event = await Event.findById(id)
       .select(
-        "_id createdBy price capacity ticketsSold ticketsReserved ticketTiers currency platformFeeEUR accessType salesStart salesEnd"
+        "_id createdBy price capacity ticketsSold ticketsReserved ticketTiers currency platformFeeEUR accessType salesStart salesEnd minAge startAt date"
       )
       .lean();
 
     if (!event) return res.status(404).json({ message: "Evento no encontrado" });
+
+    // Edad (M1): con sesión, si puede comprar cada tramo (y entrar al evento) en
+    // la fecha del evento. true / false, o null si no tiene fecha de nacimiento.
+    const viewer = req.user && req.user.id ? await onboardingUserById(req.user.id) : null;
+    const eligibleFor = (tier) => (viewer ? { ageEligible: eventAge.ageEligible(viewer, event, tier) } : {});
 
     // El mismo cálculo de comisión que payments.js (por entrada, según el precio)
     const feeCfg = await resolveFeeConfig({ event });
@@ -3235,6 +3252,8 @@ router.get("/:id/tiers", optionalUserId, async (req, res) => {
           soldOut,
           isNext,
           order: tier.order ?? 0,
+          containsAlcohol: eventAge.tierHasAlcohol(tier),
+          ...eligibleFor(tier),
         };
       });
     } else {
@@ -3254,6 +3273,8 @@ router.get("/:id/tiers", optionalUserId, async (req, res) => {
           soldOut,
           isNext:      !soldOut,
           order:       0,
+          containsAlcohol: false,
+          ...eligibleFor(null),
         },
       ];
     }
@@ -3267,6 +3288,8 @@ router.get("/:id/tiers", optionalUserId, async (req, res) => {
     return res.json({
       eventId:       String(event._id),
       ...accessInfo(event),
+      ...ageInfo(event), // minAge del evento
+      ...eligibleFor(null), // ageEligible del evento (sin tramo)
       ...eventAvailability(event), // soldOut + spotsLeft del evento entero
       hasTiers,
       tiers,
@@ -3452,6 +3475,7 @@ router.get("/:id", optionalUserId, async (req, res) => {
       ...obj,
       imageUrl: absUrlFromUpload(req, obj.image),
       ...accessInfo(obj), // accessType + requiresTicket (la app no interpreta precios)
+      ...ageInfo(obj), // minAge (sin el campo = 18)
       ...eventAvailability(obj), // soldOut + spotsLeft (sin consultas extra)
       ...publicGuestListField(obj), // lista de promotores: solo la parte pública
       photos: approvedOnly(obj.photos).map((p) => toPhotoTileAbs(req, p, req.user?.id || null)).filter(Boolean),
@@ -4874,6 +4898,42 @@ async function updateEventHandler(req, res) {
     if (access.problem) return res.status(400).json(access.problem);
     update.accessType = access.accessType;
 
+    // Edad mínima (M1): 16, 18 o 21. Si SUBE (o una tanda pasa a llevar
+    // alcohol) y ya hay entradas válidas de personas que no lo cumplirían,
+    // 409 min_age_conflict sin guardar nada.
+    delete update.minAge;
+    const minAgeInput = eventAge.parseEventMinAgeInput(req.body.minAge);
+    if (minAgeInput.problem) return res.status(400).json(minAgeInput.problem);
+    if (minAgeInput.value !== undefined) update.minAge = minAgeInput.value;
+    {
+      const before = typeof event.toObject === "function" ? event.toObject() : event;
+      const after = {
+        minAge: update.minAge !== undefined ? update.minAge : before.minAge,
+        startAt: update.startAt !== undefined ? update.startAt : before.startAt,
+        date: update.date !== undefined ? update.date : before.date,
+        ticketTiers: update.ticketTiers !== undefined ? update.ticketTiers : before.ticketTiers,
+      };
+      const minAgeUp = eventAge.eventMinAge(after) > eventAge.eventMinAge(before);
+      const beforeAlcohol = new Set((before.ticketTiers || []).filter(eventAge.tierHasAlcohol).map((t) => t.tierId));
+      const newlyAlcohol = (after.ticketTiers || [])
+        .filter((t) => eventAge.tierHasAlcohol(t) && !beforeAlcohol.has(t.tierId))
+        .map((t) => t.tierId);
+      if (minAgeUp || newlyAlcohol.length) {
+        const count = await eventAge.countAgeConflicts({
+          eventId: event._id,
+          eventAfter: after,
+          tierIds: minAgeUp ? null : newlyAlcohol,
+        });
+        if (count > 0) {
+          return res.status(409).json({
+            error: "min_age_conflict",
+            count,
+            message: `Hay ${count} entrada(s) vendida(s) a personas que no cumplirían la nueva edad mínima`,
+          });
+        }
+      }
+    }
+
     // 4) Actualizar y devolver formateado
     const updated = await Event.findOneAndUpdate(updateFilter, update, { new: true })
       .populate("createdBy", "username phoneNumber profilePicture displayName")
@@ -4889,6 +4949,7 @@ async function updateEventHandler(req, res) {
       ...updated,
       imageUrl: absUrlFromUpload(req, updated.image),
       ...accessInfo(updated), // accessType + requiresTicket (la app no interpreta precios)
+      ...ageInfo(updated), // minAge (sin el campo = 18)
       ...eventAvailability(updated), // soldOut + spotsLeft (sin consultas extra)
       ...publicGuestListField(updated), // lista de promotores: solo la parte pública
       photos: approvedOnly(updated.photos).map((p) => toPhotoTileAbs(req, p, req.user?.id || null)).filter(Boolean),

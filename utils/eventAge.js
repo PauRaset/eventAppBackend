@@ -10,7 +10,7 @@
 //    de Madrid: ageOn(user.birthDate, event.startAt).
 //  - Las cuentas de club nunca se bloquean.
 //
-// Este archivo solo decide (funciones puras). Aplicar el modo
+// Este archivo decide (funciones puras, salvo countAgeConflicts). Aplicar el modo
 // ONBOARDING_ENFORCED (false / log / true) es cosa de middlewares/requireEventAge.js.
 const { ageOn, getMinAge } = require("./age");
 
@@ -133,6 +133,50 @@ function parseEventMinAgeInput(raw) {
   return { value: n };
 }
 
+/**
+ * El club SUBE la edad mínima o marca con alcohol tramos que no lo tenían:
+ * ¿cuántas entradas válidas (issued / checked_in) son de personas que no lo
+ * cumplirían? Titular: el usuario asignado; si no, quien la reclamó; si no (y
+ * no está asignada por enlace a otra persona), el comprador. Las entradas sin
+ * titular conocido o sin fecha de nacimiento no cuentan (no se puede saber).
+ *  - eventAfter: el evento como quedará (minAge, startAt/date, ticketTiers)
+ *  - tierIds: solo las entradas de estas tandas (null = todas)
+ */
+async function countAgeConflicts({ eventId, eventAfter, tierIds = null }) {
+  const mongoose = require("mongoose");
+  const Ticket = require("../models/Ticket");
+  const User = require("../models/User");
+  const filter = { eventId: String(eventId), status: { $in: ["issued", "checked_in"] } };
+  if (tierIds) filter.ticketTypeId = { $in: tierIds };
+  const tickets = await Ticket.find(filter)
+    .select("ownerUserId assignedToUserId assignedToName claimedByUserId ticketTypeId")
+    .lean();
+
+  const holderOf = (t) =>
+    t.assignedToUserId || t.claimedByUserId || (t.assignedToName ? null : t.ownerUserId) || null;
+  const keys = [...new Set(tickets.map(holderOf).filter(Boolean).map(String))];
+  if (!keys.length) return 0;
+  const ids = keys.filter((k) => mongoose.isValidObjectId(k));
+  const users = await User.find({ $or: [{ _id: { $in: ids } }, { firebaseUid: { $in: keys } }] })
+    .select("_id firebaseUid role birthDate")
+    .lean();
+  const byKey = new Map();
+  for (const u of users) {
+    byKey.set(String(u._id), u);
+    if (u.firebaseUid) byKey.set(String(u.firebaseUid), u);
+  }
+
+  let count = 0;
+  for (const t of tickets) {
+    const key = holderOf(t);
+    const u = key ? byKey.get(String(key)) : null;
+    if (!u) continue;
+    const c = ageCheck(u, eventAfter, findTier(eventAfter, t.ticketTypeId));
+    if (c && c.error !== "age_unknown") count += 1;
+  }
+  return count;
+}
+
 module.exports = {
   EVENT_MIN_AGES,
   DEFAULT_EVENT_MIN_AGE,
@@ -150,4 +194,5 @@ module.exports = {
   isMinorToday,
   ageInfo,
   parseEventMinAgeInput,
+  countAgeConflicts,
 };

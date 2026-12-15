@@ -45,6 +45,13 @@ function plain(t) {
  * - No mezcla tandas gratis (0 €) y de pago: errorCode 'mixed_free_and_paid_tiers'.
  * Devuelve { tiers, error, errorCode? } — error es un string legible o null.
  */
+/** containsAlcohol que ya tenía la tanda (por tierId); false si es nueva. */
+function existingAlcohol(raw, existingById) {
+  const id = typeof raw.tierId === 'string' ? raw.tierId.trim() : '';
+  const ex = id ? existingById.get(id) : null;
+  return !!(ex && ex.containsAlcohol === true);
+}
+
 function sanitizeTiers(incoming, existingTiers = []) {
   if (!Array.isArray(incoming)) {
     return { tiers: [], error: 'ticketTiers debe ser una lista' };
@@ -78,6 +85,22 @@ function sanitizeTiers(incoming, existingTiers = []) {
         tiers: [],
         error: `${label} ("${name}"): la cantidad debe ser un número entero >= 0 (0 = ilimitado)`,
       };
+    }
+
+    // Tramo con alcohol (M1): booleano (o "true"/"false" desde FormData). Si
+    // no viene, se conserva el que tenía (nuevo: false).
+    let containsAlcohol = existingAlcohol(raw, existingById);
+    if (raw.containsAlcohol !== undefined && raw.containsAlcohol !== null && raw.containsAlcohol !== '') {
+      const v = raw.containsAlcohol;
+      if (v === true || v === 'true') containsAlcohol = true;
+      else if (v === false || v === 'false') containsAlcohol = false;
+      else {
+        return {
+          tiers: [],
+          error: `${label} ("${name}"): containsAlcohol debe ser true o false`,
+          errorCode: 'invalid_contains_alcohol',
+        };
+      }
     }
 
     const salesStart = parseDateOrNull(raw.salesStart);
@@ -116,6 +139,7 @@ function sanitizeTiers(incoming, existingTiers = []) {
       active: parseActive(raw.active, existing ? existing.active !== false : true),
       salesStart,
       salesEnd,
+      containsAlcohol,
     });
   }
 

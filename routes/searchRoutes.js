@@ -5,6 +5,7 @@ const router = express.Router();
 const User = require("../models/User");
 const Event = require("../models/Event");
 const { accessInfo } = require("../utils/accessType");
+const { ageInfo } = require("../utils/eventAge");
 const { eventAvailability } = require("../utils/stock");
 // Nombres públicos: nunca nada derivado del teléfono (utils/publicName.js)
 const { publicUsername, sanitizePublicUser, NOT_PHONE_DERIVED_USERNAME } = require("../utils/publicName");
@@ -121,7 +122,7 @@ router.get("/events", async (req, res) => {
       Event.countDocuments(filter),
       Event.find(filter)
         // accessType/price/aforo/vendidas/tandas: para accessInfo y eventAvailability
-        .select("title date city street image categories createdBy attendees accessType price capacity ticketsSold ticketsReserved ticketTiers salesStart salesEnd")
+        .select("title date city street image categories createdBy attendees accessType price capacity ticketsSold ticketsReserved ticketTiers salesStart salesEnd minAge")
         .populate("createdBy", "username phoneNumber profilePicture")
         .sort({ date: 1 })
         .skip(skip)
@@ -132,7 +133,8 @@ router.get("/events", async (req, res) => {
     res.json({
       // accessType + requiresTicket: qué botón mostrar sin pedir el detalle
       // soldOut + spotsLeft: disponibilidad sin pedir /tiers (sin consultas extra)
-      items: items.map((e) => ({ ...e, createdBy: sanitizePublicUser(e.createdBy), ...accessInfo(e), ...eventAvailability(e) })),
+      // minAge: edad mínima del evento (M1; sin el campo = 18)
+      items: items.map((e) => ({ ...e, createdBy: sanitizePublicUser(e.createdBy), ...accessInfo(e), ...ageInfo(e), ...eventAvailability(e) })),
       total,
       page,
       pageSize,
