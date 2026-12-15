@@ -14,6 +14,10 @@ const QrScanSchema = new Schema(
     user: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     event: { type: Schema.Types.ObjectId, ref: 'Event', required: true },
     scannedAt: { type: Date, default: Date.now },
+    // false: escaneado sin el alta completa con ONBOARDING_ENFORCED=true. Sigue
+    // siendo prueba de presencia, pero NO cuenta para scan_qr en promociones.
+    // (Los escaneos antiguos no tienen el campo: cuentan.)
+    promotionEligible: { type: Boolean, default: true },
 
     // Auditoría
     ip: { type: String, default: '' },

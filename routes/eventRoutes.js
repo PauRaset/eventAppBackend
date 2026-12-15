@@ -121,8 +121,10 @@ const UserClubPromotionProgress = require("../models/UserClubPromotionProgress")
 
 // Tu middleware JWT actual (export default)
 const authenticateToken = require("../middlewares/authMiddleware");
-// Alta completa + edad mínima en acciones del espectador (solo con ONBOARDING_ENFORCED=true)
+// Alta completa + edad mínima en acciones del espectador (ONBOARDING_ENFORCED false/log/true)
 const requireOnboarding = require("../middlewares/requireOnboarding");
+const { sessionUser: onboardingSessionUser, onboardingUserById, checkOnboarding, applyMode } = requireOnboarding;
+const { onboardingMode } = require("../utils/onboarding");
 
 // Inicializa firebase-admin (y permite usar admin directamente)
 require("../middlewares/firebaseAdmin");
@@ -875,8 +877,11 @@ async function hasRecentQrScan(userId, eventId) {
   return !!scan;
 }
 
-/** Registra un escaneo (prueba de presencia). Devuelve { firstScan } (primer escaneo de ese evento). */
-async function recordQrScan(req, event) {
+/**
+ * Registra un escaneo (prueba de presencia). Devuelve { firstScan } (primer escaneo de ese evento).
+ * promotionEligible false: no cuenta para scan_qr (escaneo sin el alta completa).
+ */
+async function recordQrScan(req, event, { promotionEligible = true } = {}) {
   const userId = req.user?.id;
   if (!mongoose.isValidObjectId(String(userId || ""))) return { firstScan: false };
 
@@ -885,6 +890,7 @@ async function recordQrScan(req, event) {
     user: userId,
     event: event._id,
     scannedAt: new Date(),
+    promotionEligible: promotionEligible !== false,
     ip: (req.ip || "").toString(),
     userAgent: (req.headers["user-agent"] || "").toString().slice(0, 300),
   });
@@ -948,7 +954,8 @@ async function computeAccumulatedCounts({ userId, clubKey }) {
 
   const [scannedEvents, attendedEvents, sharedEvents, openers, orders] = await Promise.all([
     // scan_qr: eventos DISTINTOS del club escaneados alguna vez (no escaneos)
-    QrScan.distinct("event", { user: me._id, event: { $in: eventIds } }),
+    // (sin los escaneos hechos sin el alta completa: promotionEligible false)
+    QrScan.distinct("event", { user: me._id, event: { $in: eventIds }, promotionEligible: { $ne: false } }),
     // attend_event: eventos del club donde sigue marcado como asistente
     Event.countDocuments({ _id: { $in: eventIds }, attendees: me._id }),
     // share_event: eventos DISTINTOS del club que ha compartido
@@ -2126,9 +2133,17 @@ async function handleQrScanResolve(req, res, rawPayload, logTag) {
       return res.status(404).json({ message: "Evento no encontrado para este QR" });
     }
 
-    await recordQrScan(req, event);
+    // Sin el alta completa (ONBOARDING_ENFORCED=true) el escaneo se registra
+    // como prueba de presencia, pero NO suma progreso de promociones.
+    let promotionBlock = null;
+    if (onboardingMode() !== "false") {
+      const me = await onboardingSessionUser(req);
+      promotionBlock = checkOnboarding(req, me, "self");
+    }
+
+    await recordQrScan(req, event, { promotionEligible: !promotionBlock });
     const clubId = promotionClubKeyForEvent(event);
-    if (clubId) {
+    if (clubId && !promotionBlock) {
       // Recalcula desde los QrScan (eventos distintos): reescanear no suma, y si
       // una sincronización anterior falló, este escaneo la repara.
       await syncPromotionAfterQrScan({ userId: req.user.id, clubId, eventId: event._id });
@@ -2139,7 +2154,13 @@ async function handleQrScanResolve(req, res, rawPayload, logTag) {
       event,
     });
 
-    return res.json(buildQrResolveResponse(req, event, activePhotoMission));
+    const body = buildQrResolveResponse(req, event, activePhotoMission);
+    // Solo si no ha contado: 'onboarding_required' | 'underage' (+ missingOnboarding)
+    if (promotionBlock) {
+      body.promotionSkipped = promotionBlock.error;
+      if (promotionBlock.missingOnboarding) body.missingOnboarding = promotionBlock.missingOnboarding;
+    }
+    return res.json(body);
   } catch (e) {
     console.error(`[${logTag}] error:`, e);
     return res.status(500).json({ message: "Error resolviendo QR" });
@@ -2764,6 +2785,19 @@ async function assignToAppUser(req, res, ticket) {
   if (!follows) {
     return res.status(403).json({ error: "not_following", message: "Solo puedes asignar entradas a gente que sigues" });
   }
+
+  // El destinatario también necesita el alta completa y la edad mínima de
+  // registro (ONBOARDING_ENFORCED; en log solo se registra). Sin detalles de
+  // qué le falta: es otra persona.
+  if (onboardingMode() !== "false") {
+    const recipientFull = await onboardingUserById(recipientId);
+    const block = checkOnboarding(req, recipientFull, "recipient");
+    if (block) {
+      return block.error === "underage"
+        ? res.status(409).json({ error: "recipient_underage", message: "Esta persona no puede recibir entradas" })
+        : res.status(409).json({ error: "recipient_onboarding_required", message: "Esta persona aún no ha completado su registro en la app" });
+    }
+  }
   const updated = await Ticket.findOneAndUpdate(
     { _id: ticket._id, status: "issued" },
     {
@@ -2816,7 +2850,8 @@ const assignLimiter = rateLimit({
     res.status(429).json({ error: "rate_limited", message: "Demasiadas asignaciones, inténtalo más tarde" }),
 });
 
-router.post("/my-tickets/:ticketId/assign", anyAuth, ensureUserId, assignLimiter, async (req, res) => {
+// Quien da la entrada necesita el alta (ONBOARDING_ENFORCED). Quitar la asignación (DELETE) no.
+router.post("/my-tickets/:ticketId/assign", anyAuth, ensureUserId, requireOnboarding, assignLimiter, async (req, res) => {
   try {
     const loaded = await loadOwnTicketForAssignment(req, "POST /events/my-tickets/:ticketId/assign");
     if (!loaded.ticket) return res.status(loaded.status).json(loaded.body);
@@ -2936,7 +2971,38 @@ const claimLimiter = rateLimit({
   handler: (_req, res) => res.status(429).json({ ok: false, reason: "rate_limited" }),
 });
 
-ticketClaimRouter.get("/claim/:claimToken", claimLimiter, async (req, res) => {
+/**
+ * Quién abre el enlace (ONBOARDING_ENFORCED):
+ *  - false: como siempre, sin sesión.
+ *  - log:   sin sesión o sin el alta, deja pasar y lo registra.
+ *  - true:  hace falta sesión en la app (401 { reason: 'login_required' }) y el
+ *           alta completa con la edad mínima de registro (403 onboarding_required
+ *           / underage). Se guarda claimedByUserId (el primero que la abre).
+ * -> { block: null, userId } | { block: { status, body } }
+ */
+async function claimGate(req) {
+  const mode = onboardingMode();
+  if (mode === "false") return { block: null, userId: null };
+
+  let me = await onboardingSessionUser(req);
+  if (!me && req.firebaseUser && req.firebaseUser.uid) {
+    // Sesión de Firebase válida sin cuenta todavía: se crea (alias, alta pendiente)
+    const created = await User.findOrCreateSpectator(req.firebaseUser.uid, req.firebaseUser.phone_number || null);
+    me = created.toObject();
+  }
+  if (!me) {
+    const reason = applyMode(req, null, { error: "login_required" }, "recipient");
+    if (!reason) return { block: null, userId: null };
+    return { block: { status: 401, body: { ok: false, reason: "login_required", error: "login_required", message: "Inicia sesión en la app para ver tu entrada" } } };
+  }
+  const block = checkOnboarding(req, me, "recipient");
+  if (block) {
+    return { block: { status: 403, body: { ok: false, reason: block.error, ...block } } };
+  }
+  return { block: null, userId: String(me._id) };
+}
+
+ticketClaimRouter.get("/claim/:claimToken", claimLimiter, authenticateToken.optionalAnyAuth, async (req, res) => {
   // El QR da acceso al evento: que nadie lo guarde en caché.
   res.set("Cache-Control", "no-store");
   const notFound = () => res.status(404).json({ ok: false, reason: "not_found" });
@@ -2953,6 +3019,13 @@ ticketClaimRouter.get("/claim/:claimToken", claimLimiter, async (req, res) => {
     }
     // Reembolsada: mismo 404, sin dar detalles
     if (!ticket || ticket.status === "refunded" || ticket.status === "cancelled" || !ticket.serial) return notFound();
+
+    // Alta y edad de quien la recibe (antes de enseñar el QR)
+    const gate = await claimGate(req);
+    if (gate.block) return res.status(gate.block.status).json(gate.block.body);
+    if (gate.userId) {
+      await Ticket.updateOne({ _id: ticket._id, claimedByUserId: null }, { $set: { claimedByUserId: gate.userId } });
+    }
 
     const ev = mongoose.isValidObjectId(String(ticket.eventId))
       ? await Event.findById(ticket.eventId)
