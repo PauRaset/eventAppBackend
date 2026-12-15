@@ -88,6 +88,14 @@ const LevelProgressSchema = new Schema(
     // Canje de recompensa del nivel
     rewardRedeemed: { type: Boolean, default: false },
     rewardRedeemedAt: { type: Date, default: null },
+
+    // Qué premio se dio al canjear (fase M1), para que el club lo vea:
+    //   'standard' el premio normal | 'minor' el premio para menores
+    //   'none'     menor en un nivel sin premio para menores: el nivel se cerró
+    //              SIN premio (rewardRedeemed true) para que pase al siguiente
+    // null: sin canjear, o canjeado antes de M1 (fue el normal).
+    rewardGiven: { type: String, default: null },
+    rewardGivenTitle: { type: String, default: '' },
   },
   { _id: false }
 );
