@@ -6,11 +6,13 @@
 // La fecha de nacimiento llega como "YYYY-MM-DD" y se guarda como Date a las
 // 00:00 UTC de ese día (así nunca se desplaza un día por zona horaria).
 
-const DEFAULT_MIN_AGE = 18;
+// Edad mínima de REGISTRO (alta). La edad de cada evento (+16, +18, +21) se
+// comprobará con ageOn / meetsAgeOn en la fecha del evento.
+const DEFAULT_MIN_AGE = 16;
 const MAX_AGE_YEARS = 120;
 const TIME_ZONE = "Europe/Madrid";
 
-/** Edad mínima actual (MIN_AGE, entre 13 y 99; si falta o no es válida, 18). Se lee en cada llamada. */
+/** Edad mínima de registro (MIN_AGE, entre 13 y 99; si falta o no es válida, 16). Se lee en cada llamada. */
 function getMinAge() {
   const n = parseInt(String(process.env.MIN_AGE ?? "").trim(), 10);
   if (!Number.isFinite(n) || n < 13 || n > 99) return DEFAULT_MIN_AGE;
@@ -57,7 +59,11 @@ function ageFromParts(b, t) {
   return age;
 }
 
-/** Edad cumplida hoy (Madrid) para una fecha de nacimiento guardada. */
+/**
+ * Edad cumplida en una FECHA (por defecto hoy), en hora de Madrid, para una
+ * fecha de nacimiento guardada. Reutilizable: p. ej. ageOn(user.birthDate,
+ * event.startAt) para la edad mínima de un evento. null si la fecha no vale.
+ */
 function ageOn(birthDate, now = new Date()) {
   const b = new Date(birthDate);
   if (Number.isNaN(b.getTime())) return null;
@@ -74,6 +80,13 @@ function meetsMinAge(birthDate, now = new Date()) {
   return age !== null && age >= getMinAge();
 }
 
+/** ¿Tiene al menos `minAge` años en la fecha `on` (por defecto hoy)? false si no hay fecha. */
+function meetsAgeOn(birthDate, minAge, on = new Date()) {
+  if (!birthDate) return false;
+  const age = ageOn(birthDate, on);
+  return age !== null && age >= Number(minAge);
+}
+
 /** Date guardada -> "YYYY-MM-DD" (o null) */
 function formatBirthDate(birthDate) {
   if (!birthDate) return null;
@@ -87,5 +100,6 @@ module.exports = {
   parseBirthDate,
   ageOn,
   meetsMinAge,
+  meetsAgeOn,
   formatBirthDate,
 };

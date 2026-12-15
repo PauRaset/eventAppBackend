@@ -1,5 +1,6 @@
 const mongoose = require("mongoose");
 const bcrypt = require("bcryptjs");
+const { neutralAlias } = require("../utils/publicName");
 
 // Esquema compatible con login clásico + Firebase (teléfono)
 const userSchema = new mongoose.Schema(
@@ -608,56 +609,109 @@ userSchema.methods.removeFcmToken = async function (token) {
   return changed;
 };
 
-// Helper: crear/actualizar desde datos verificados de Firebase
-userSchema.statics.findOrCreateFromFirebase = async function ({
-  uid,
-  phoneNumber,
-  displayName,
-  photoURL,
-}) {
+/* ----------------------------------------------------------------------
+   ÚNICO PUNTO DE CREACIÓN de espectadores desde Firebase (uid verificado).
+   - Busca por firebaseUid; si no, una cuenta antigua por teléfono (como antes:
+     si no tenía uid se le vincula).
+   - Si no existe, la crea con un findOneAndUpdate ATÓMICO (upsert sobre
+     firebaseUid): varias peticiones a la vez del mismo usuario nuevo crean UN
+     solo documento. Si dos upserts chocan (E11000), se reintenta y se lee.
+   - Siempre username de reserva neutralAlias(_id) y role 'spectator'. Sin email
+     sintético y SIN usar el nombre del token como username: el username lo
+     elige el usuario en el alta (POST /api/users/me/onboarding).
+   - A un usuario existente NO le cambia nada (ni el username), salvo vincular
+     el uid o rellenar el teléfono si le faltaban.
+   Devuelve { user, created } (user es un documento de Mongoose).
+---------------------------------------------------------------------- */
+function cleanUid(uid) {
+  return typeof uid === "string" ? uid.trim() : "";
+}
+function cleanPhone(phone) {
+  return typeof phone === "string" && phone.trim() ? phone.trim() : null;
+}
+
+userSchema.statics.findOrCreateSpectatorDetailed = async function (uid, phone) {
   const User = this;
+  const firebaseUid = cleanUid(uid);
+  if (!firebaseUid) throw new Error("findOrCreateSpectator: falta el uid de Firebase");
+  const phoneNumber = cleanPhone(phone);
 
-  // 1) Buscar por UID o por teléfono
-  let user =
-    (uid && (await User.findOne({ firebaseUid: uid }))) ||
-    (phoneNumber && (await User.findOne({ phoneNumber })));
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    // 1) Por uid
+    const byUid = await User.findOne({ firebaseUid });
+    if (byUid) {
+      if (!byUid.phoneNumber && phoneNumber) {
+        // Rellenar el teléfono verificado si falta (sin pisar nada; si otra
+        // cuenta ya lo tiene, se deja como estaba)
+        try {
+          const r = await User.updateOne(
+            { _id: byUid._id, phoneNumber: { $in: [null, ""] } },
+            { $set: { phoneNumber } }
+          );
+          if (Number(r?.nModified ?? r?.modifiedCount ?? 0) > 0) byUid.phoneNumber = phoneNumber;
+        } catch (err) {
+          if (!err || err.code !== 11000) throw err;
+        }
+      }
+      return { user: byUid, created: false };
+    }
 
-  // 2) Crear si no existe
-  if (!user) {
-    // Sin nombre: alias neutro del _id (antes "user_" + 6 últimos dígitos del
-    // teléfono, que luego salía en público como username)
-    const newId = new mongoose.Types.ObjectId();
-    const usernameBase =
-      (displayName && displayName.trim()) ||
-      require("../utils/publicName").neutralAlias(newId);
+    // 2) Cuenta antigua por teléfono (mismo criterio que antes)
+    if (phoneNumber) {
+      const byPhone = await User.findOne({ phoneNumber });
+      if (byPhone) {
+        if (byPhone.firebaseUid) return { user: byPhone, created: false };
+        const linked = await User.findOneAndUpdate(
+          { _id: byPhone._id, firebaseUid: { $in: [null] } },
+          { $set: { firebaseUid } },
+          { new: true }
+        );
+        if (linked) return { user: linked, created: false };
+        continue; // otra petición la vinculó entretanto: se vuelve a leer
+      }
+    }
 
-    user = new User({
-      _id: newId,
-      firebaseUid: uid || undefined,
-      phoneNumber: phoneNumber || undefined,
-      username: usernameBase,
-      profilePicture: photoURL || "",
-      role: "spectator",
-      // email opcional; si quieres forzar único sintético:
-      email: uid ? `${uid}@firebase.local` : undefined,
-    });
-  } else {
-    // 3) Actualizar campos útiles si faltan
-    if (!user.firebaseUid && uid) user.firebaseUid = uid;
-    if (!user.phoneNumber && phoneNumber) user.phoneNumber = phoneNumber;
-    if (!user.profilePicture && photoURL) user.profilePicture = photoURL;
-    if (
-      user.username &&
-      user.username.startsWith("user_") &&
-      displayName &&
-      displayName.trim()
-    ) {
-      user.username = displayName.trim();
+    // 3) Crear (atómico)
+    const _id = new mongoose.Types.ObjectId();
+    const insert = { _id, username: neutralAlias(_id), role: "spectator" };
+    if (phoneNumber) insert.phoneNumber = phoneNumber;
+    try {
+      const res = await User.findOneAndUpdate(
+        { firebaseUid },
+        { $setOnInsert: insert },
+        { upsert: true, new: true, setDefaultsOnInsert: true, rawResult: true }
+      );
+      const raw = res && res.value;
+      if (!raw) continue;
+      const user = raw instanceof mongoose.Document ? raw : User.hydrate(raw);
+      const created = !(res.lastErrorObject && res.lastErrorObject.updatedExisting);
+      return { user, created };
+    } catch (err) {
+      // Otra petición creó el usuario (firebaseUid) o usó el teléfono a la vez
+      if (err && err.code === 11000) continue;
+      throw err;
     }
   }
 
-  await user.save();
+  const last = await User.findOne({ firebaseUid });
+  if (last) return { user: last, created: false };
+  throw new Error("findOrCreateSpectator: no se pudo resolver el usuario");
+};
+
+/** Igual que findOrCreateSpectatorDetailed, pero devuelve solo el usuario. */
+userSchema.statics.findOrCreateSpectator = async function (uid, phone) {
+  const { user } = await this.findOrCreateSpectatorDetailed(uid, phone);
   return user;
+};
+
+/**
+ * Compatibilidad: firma antigua. displayName y photoURL se IGNORAN (antes el
+ * displayName del token se usaba como username, también para sustituir un
+ * "user_…" existente, sin validar formato ni unicidad).
+ */
+// eslint-disable-next-line no-unused-vars
+userSchema.statics.findOrCreateFromFirebase = async function ({ uid, phoneNumber, displayName, photoURL } = {}) {
+  return this.findOrCreateSpectator(uid, phoneNumber);
 };
 
 const User = mongoose.model("User", userSchema);

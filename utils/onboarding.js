@@ -6,7 +6,10 @@
 //   MIN_AGE              edad mínima (utils/age.js)
 //   TERMS_VERSION        versión vigente de los términos; si cambia, todos
 //                        vuelven a tener 'terms' pendiente
-//   ONBOARDING_ENFORCED  "true" para que requireOnboarding bloquee acciones
+//   ONBOARDING_ENFORCED  "false" (por defecto): no se bloquea nada
+//                        "log":  deja pasar, pero registra (console.warn) a quién
+//                                habría bloqueado, en qué ruta y por qué
+//                        "true": requireOnboarding bloquea (403)
 //
 // Las cuentas de club nunca tienen alta pendiente y no siguen el formato de
 // username de los espectadores (los clubs aprobados usan su nombre comercial).
@@ -21,8 +24,17 @@ function currentTermsVersion() {
   return String(process.env.TERMS_VERSION || "").trim() || DEFAULT_TERMS_VERSION;
 }
 
+/** Modo del control del alta: 'false' | 'log' | 'true'. Cualquier otro valor = 'false'. */
+function onboardingMode() {
+  const v = String(process.env.ONBOARDING_ENFORCED || "").trim().toLowerCase();
+  if (["true", "1", "yes"].includes(v)) return "true";
+  if (v === "log") return "log";
+  return "false";
+}
+
+/** ¿Bloquea de verdad? (solo en modo 'true') */
 function isOnboardingEnforced() {
-  return ["true", "1", "yes"].includes(String(process.env.ONBOARDING_ENFORCED || "").trim().toLowerCase());
+  return onboardingMode() === "true";
 }
 
 /* ------------------------------- Username ------------------------------- */
@@ -234,6 +246,7 @@ function onboardingFields(u) {
 
 module.exports = {
   currentTermsVersion,
+  onboardingMode,
   isOnboardingEnforced,
   USERNAME_RULES,
   USERNAME_COLLATION,
