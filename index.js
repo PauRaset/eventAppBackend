@@ -92,6 +92,7 @@ const CheckInLog = require("./models/CheckInLog");
 const sendTicketEmail = require("./utils/sendTicketEmail");
 const sendSimpleEmail = require("./utils/sendSimpleEmail");
 const { verifyToken } = require("./utils/ticketToken");
+const eventAge = require("./utils/eventAge"); // check-in: minorAge / ageRestricted (M1)
 const ClubApplication = require("./models/ClubApplication");
 const jwt = require("jsonwebtoken");
 
@@ -847,6 +848,39 @@ async function _eventBelongsToClub(ev, club) {
 }
 
 /** true si el evento terminó hace más de CHECKIN_GRACE_AFTER_END_MS. Antes de empezar: false. */
+/**
+ * Check-in (M1), SOLO informativo para el portero: edad del titular de la
+ * entrada en la fecha del evento. Titular: el usuario asignado; si no, quien
+ * la reclamó; si no (y no está asignada por enlace a otra persona), el
+ * comprador. -> {} (adulto, sin titular o sin fecha) | { minorAge } |
+ * { minorAge, ageRestricted: true } (no llega a la edad mínima del evento).
+ * Nunca cambia el resultado del check-in: ante cualquier error, {}.
+ */
+async function _checkinAgeFields(ticket, ev) {
+  try {
+    if (!ev || !UserModel) return {};
+    const key = String(
+      ticket.assignedToUserId || ticket.claimedByUserId || (ticket.assignedToName ? "" : ticket.ownerUserId) || ""
+    );
+    if (!key) return {};
+    const holder = await UserModel.findOne(
+      mongoose.isValidObjectId(key) ? { _id: key } : { firebaseUid: key }
+    )
+      .select("role birthDate")
+      .lean();
+    if (!holder || holder.role === "club") return {};
+    const age = eventAge.ageAtEvent(holder, ev);
+    if (age === null || age >= eventAge.ADULT_AGE) return {};
+    return {
+      minorAge: age,
+      ...(age < eventAge.eventMinAge(ev) ? { ageRestricted: true } : {}),
+    };
+  } catch (e) {
+    console.warn("[checkin] edad del titular no disponible:", e?.message || e);
+    return {};
+  }
+}
+
 function _eventEndedTooLongAgo(ev, now = Date.now()) {
   const start = ev?.startAt || ev?.date || null;
   const startMs = start ? new Date(start).getTime() : NaN;
@@ -931,7 +965,8 @@ app.post("/api/checkin", checkinLimiter, async (req, res) => {
 
     // b) Existe la entrada
     const ticket = await Ticket.findOne({ serial })
-      .select("_id eventId orderId ticketTypeId serial status checkedInAt channel promoterCode")
+      // ownerUserId/assignedTo*/claimedByUserId: solo para minorAge (M1)
+      .select("_id eventId orderId ticketTypeId serial status checkedInAt channel promoterCode ownerUserId assignedToUserId assignedToName claimedByUserId")
       .lean();
     if (!ticket) {
       await _logCheckin({ ticketId: null, eventId: scanEventId, clubId: scanClubId, result: "invalid" });
@@ -957,7 +992,7 @@ app.post("/api/checkin", checkinLimiter, async (req, res) => {
     let ev = null;
     if (EventModel && mongoose.isValidObjectId(ticketEventId)) {
       ev = await EventModel.findById(ticketEventId)
-        .select("title club clubId createdBy startAt endAt date ticketTiers.tierId ticketTiers.name")
+        .select("title club clubId createdBy startAt endAt date ticketTiers.tierId ticketTiers.name minAge")
         .lean();
     }
     const eventTitle = ev?.title || "";
@@ -1069,6 +1104,9 @@ app.post("/api/checkin", checkinLimiter, async (req, res) => {
       tierName: tier?.name || orderTierName || "",
       eventTitle,
       ...listFields,
+      // Menor de 18 el día del evento: minorAge (+ ageRestricted si no llega a la
+      // edad mínima del evento). Solo campos nuevos; el check-in ya está hecho.
+      ...(await _checkinAgeFields(ticket, ev)),
     });
   } catch (e) {
     console.error("❌ Error en /api/checkin:", e?.message || e);
