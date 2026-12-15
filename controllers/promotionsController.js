@@ -92,7 +92,8 @@ async function getAuthUser(req) {
     req.user?.firebaseUid ||
     req.auth?.uid ||
     req.uid ||
-    req.headers['x-firebase-uid'] ||
+    // (Antes también la cabecera x-firebase-uid: la mandaba el cliente sin
+    // verificar. Solo identidades puestas por el middleware de auth.)
     null;
 
   if (!firebaseUid) {
