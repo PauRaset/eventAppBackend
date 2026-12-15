@@ -2971,6 +2971,17 @@ const claimLimiter = rateLimit({
   handler: (_req, res) => res.status(429).json({ ok: false, reason: "rate_limited" }),
 });
 
+/** ¿Es quien abre el enlace el dueño de la entrada? ownerUserId es el _id de Mongo o el uid de Firebase. */
+async function isClaimTicketOwner(req, ticket, me) {
+  const owner = String(ticket.ownerUserId || "");
+  if (!owner) return false;
+  if (owner === String(me._id)) return true;
+  if (req.firebaseUser && req.firebaseUser.uid && owner === String(req.firebaseUser.uid)) return true;
+  if (mongoose.isValidObjectId(owner)) return false;
+  const u = await User.findById(me._id).select("firebaseUid").lean();
+  return !!(u && u.firebaseUid && String(u.firebaseUid) === owner);
+}
+
 /**
  * Quién abre el enlace (ONBOARDING_ENFORCED):
  *  - false: como siempre, sin sesión.
@@ -2986,17 +2997,6 @@ const claimLimiter = rateLimit({
  * (claim_not_claimer) y se les deja pasar.
  * -> { block: null } | { notFound: true } | { block: { status, body } }
  */
-/** ¿Es quien abre el enlace el dueño de la entrada? ownerUserId es el _id de Mongo o el uid de Firebase. */
-async function isClaimTicketOwner(req, ticket, me) {
-  const owner = String(ticket.ownerUserId || "");
-  if (!owner) return false;
-  if (owner === String(me._id)) return true;
-  if (req.firebaseUser && req.firebaseUser.uid && owner === String(req.firebaseUser.uid)) return true;
-  if (mongoose.isValidObjectId(owner)) return false;
-  const u = await User.findById(me._id).select("firebaseUid").lean();
-  return !!(u && u.firebaseUid && String(u.firebaseUid) === owner);
-}
-
 async function claimGate(req, ticket) {
   const mode = onboardingMode();
   if (mode === "false") return { block: null };
