@@ -150,17 +150,13 @@ async function ensureUserId(req, res, next) {
   if (req.user && req.user.id) return next();
   if (req.firebaseUser && req.firebaseUser.uid) {
     try {
-      const user = await User.findOrCreateFromFirebase({
-        uid: req.firebaseUser.uid,
-        phoneNumber: req.firebaseUser.phone,
-        displayName: req.firebaseUser.displayName,
-        photoURL: req.firebaseUser.photoURL,
-      });
+      const user = await User.findOrCreateSpectator(req.firebaseUser.uid, req.firebaseUser.phone);
       req.user = { id: user._id.toString() };
       return next();
     } catch (err) {
+      // El token ya es válido: un fallo aquí es del servidor (503, no 401)
       console.error("[ensureUserId] error:", err);
-      return res.status(401).json({ message: "No autorizado" });
+      return res.status(503).json({ error: "service_unavailable", message: "No se pudo resolver el usuario. Inténtalo de nuevo" });
     }
   }
   return res.status(401).json({ message: "Usuario no autenticado" });

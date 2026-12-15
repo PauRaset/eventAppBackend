@@ -8,18 +8,14 @@ async function ensureUserFromFirebase(req, res, next) {
       return res.status(401).json({ message: 'No hay usuario Firebase verificado' });
     }
 
-    const user = await User.findOrCreateFromFirebase({
-      uid: f.uid,
-      phoneNumber: f.phone,
-      displayName: f.name,
-      photoURL: f.picture,
-    });
+    // Único punto de creación de usuarios (models/User.js)
+    const user = await User.findOrCreateSpectator(f.uid, f.phone);
 
     req.user = user; // usuario de Mongo
     return next();
   } catch (err) {
     console.error('[ensureUserFromFirebase] error:', err);
-    return res.status(500).json({ message: 'No se pudo resolver el usuario' });
+    return res.status(503).json({ error: 'service_unavailable', message: 'No se pudo resolver el usuario. Inténtalo de nuevo' });
   }
 }
 

@@ -1,6 +1,7 @@
 const User = require("../models/User");
 const jwt = require("jsonwebtoken");
 const admin = require("../middlewares/firebaseAdmin"); // asegura inicialización
+const { onboardingFields } = require("../utils/onboarding");
 
 // =============== LOGIN CON FACEBOOK (lo que ya tenías) ===============
 /*
@@ -89,20 +90,30 @@ exports.firebaseLogin = async (req, res) => {
     const idToken = req.body?.idToken || headerToken;
     if (!idToken) return res.status(400).json({ message: "Falta idToken" });
 
-    const decoded = await admin.auth().verifyIdToken(idToken);
+    let decoded;
+    try {
+      decoded = await admin.auth().verifyIdToken(idToken);
+    } catch (err) {
+      console.error("[firebaseLogin] token no válido:", err?.message || err);
+      return res.status(401).json({ message: "Token de Firebase no válido" });
+    }
 
-    const user = await User.findOrCreateFromFirebase({
-      uid: decoded.uid,
-      phoneNumber: decoded.phone_number || decoded.phoneNumber || null,
-      displayName: decoded.name || "",
-      photoURL: decoded.picture || "",
-    });
+    // Único punto de creación (models/User.js). Un fallo aquí es del servidor,
+    // no del token: 503 (el cliente no debe cerrar la sesión).
+    let user;
+    try {
+      user = await User.findOrCreateSpectator(decoded.uid, decoded.phone_number || decoded.phoneNumber || null);
+    } catch (err) {
+      console.error("[firebaseLogin] error resolviendo el usuario:", err?.message || err);
+      return res.status(503).json({ error: "service_unavailable", message: "No se pudo resolver el usuario. Inténtalo de nuevo" });
+    }
 
     const token = jwt.sign(
       { id: user._id, role: user.role },
       process.env.JWT_SECRET,
       { expiresIn: "7d" }
     );
+    const { needsOnboarding, missingOnboarding } = onboardingFields(user);
 
     res.json({
       token,
@@ -113,9 +124,12 @@ exports.firebaseLogin = async (req, res) => {
         role: user.role,
         profilePicture: user.profilePicture || "",
       },
+      // Como /exchangeFirebase: la app decide si muestra el alta
+      needsOnboarding,
+      missingOnboarding,
     });
   } catch (err) {
     console.error("[firebaseLogin] error:", err?.message || err);
-    res.status(401).json({ message: "Token de Firebase no válido" });
+    res.status(503).json({ error: "service_unavailable", message: "No se pudo iniciar sesión. Inténtalo de nuevo" });
   }
 };

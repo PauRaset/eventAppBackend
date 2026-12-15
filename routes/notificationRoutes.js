@@ -36,11 +36,16 @@ async function requireUser(req, res, next) {
       return res.status(401).json({ message: 'Token requerido' });
     }
 
-    const decoded = await admin.auth().verifyIdToken(token);
-    const user = await User.findOrCreateFromFirebase({
-      uid: decoded.uid,
-      phoneNumber: decoded.phone_number || decoded.phoneNumber || null,
-    });
+    let decoded;
+    try {
+      decoded = await admin.auth().verifyIdToken(token);
+    } catch (e) {
+      console.error('[notifications requireUser] token no válido:', e?.message || e);
+      return res.status(401).json({ message: 'Token inválido' });
+    }
+
+    // Único punto de creación (models/User.js). Fallo de BD: 503, no 401.
+    const user = await User.findOrCreateSpectator(decoded.uid, decoded.phone_number || decoded.phoneNumber || null);
 
     req.firebaseUser = {
       uid: decoded.uid,
@@ -51,8 +56,8 @@ async function requireUser(req, res, next) {
 
     return next();
   } catch (e) {
-    console.error('[notifications requireUser] error:', e);
-    return res.status(401).json({ message: 'Token inválido' });
+    console.error('[notifications requireUser] error resolviendo el usuario:', e?.message || e);
+    return res.status(503).json({ error: 'service_unavailable', message: 'No se pudo resolver el usuario. Inténtalo de nuevo' });
   }
 }
 

@@ -570,16 +570,14 @@ async function ensureUserId(req, res, next) {
 
   if (req.firebaseUser && req.firebaseUser.uid) {
     try {
-      const user = await User.findOrCreateFromFirebase({
-        uid: req.firebaseUser.uid,
-        phoneNumber: req.firebaseUser.phone,
-      });
+      const user = await User.findOrCreateSpectator(req.firebaseUser.uid, req.firebaseUser.phone);
 
       req.user = { id: user._id.toString() };
       return next();
     } catch (err) {
+      // El token ya es válido: un fallo aquí es del servidor (503, no 401)
       console.error("[ensureUserId] fallo resolviendo usuario desde Firebase:", err);
-      return res.status(401).json({ message: "No autorizado" });
+      return res.status(503).json({ error: "service_unavailable", message: "No se pudo resolver el usuario. Inténtalo de nuevo" });
     }
   }
 
@@ -596,10 +594,7 @@ async function optionalUserId(req, res, next) {
 
     try {
       const decoded = await admin.auth().verifyIdToken(token);
-      const user = await User.findOrCreateFromFirebase({
-        uid: decoded.uid,
-        phoneNumber: decoded.phone_number || decoded.phoneNumber || null,
-      });
+      const user = await User.findOrCreateSpectator(decoded.uid, decoded.phone_number || decoded.phoneNumber || null);
 
       req.firebaseUser = {
         uid: decoded.uid,

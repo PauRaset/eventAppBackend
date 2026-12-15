@@ -24,7 +24,13 @@ module.exports = async function requireFirebase(req, res, next) {
     const token = extractToken(req);
     if (!token) return res.status(401).json({ message: 'Falta ID token' });
 
-    const decoded = await admin.auth().verifyIdToken(token);
+    let decoded;
+    try {
+      decoded = await admin.auth().verifyIdToken(token);
+    } catch (err) {
+      console.error('Firebase verifyIdToken error:', err && err.message);
+      return res.status(401).json({ message: 'Token inválido' });
+    }
 
     // 1) Mantén compatibilidad con tu código actual
     req.auth = {
@@ -42,28 +48,18 @@ module.exports = async function requireFirebase(req, res, next) {
       picture: decoded.picture || decoded.photoURL || null,
     };
 
-    // 3) Resuelve/crea usuario en Mongo (clave para promos/progreso)
-    const user = await User.findOrCreateFromFirebase({
-      uid: req.firebaseUser.uid,
-      phoneNumber: req.firebaseUser.phone,
-      displayName: req.firebaseUser.name,
-      photoURL: req.firebaseUser.picture,
-    });
+    // 3) Resuelve/crea usuario en Mongo (clave para promos/progreso).
+    // Único punto de creación: models/User.js findOrCreateSpectator.
+    const user = await User.findOrCreateSpectator(req.firebaseUser.uid, req.firebaseUser.phone);
 
     req.user = user; // usuario Mongo listo (req.user.id / req.user._id)
 
     return next();
   } catch (err) {
-    console.error('Firebase verifyIdToken error:', err && err.message);
-
-    // Si el token es inválido, 401. Si es DB, suele ser 500.
-    // Pero en la práctica, aquí devolvemos 401 solo para token inválido
-    // y 500 si el error parece de Mongo.
-    const msg = (err && err.message) ? String(err.message) : '';
-    if (msg.toLowerCase().includes('id token') || msg.toLowerCase().includes('token')) {
-      return res.status(401).json({ message: 'Token inválido' });
-    }
-    return res.status(500).json({ message: 'No se pudo resolver el usuario' });
+    // El token ya se ha verificado arriba: esto es un fallo del servidor
+    // (Mongo). 503, nunca 401: el cliente no debe cerrar la sesión.
+    console.error('[requireFirebase] error resolviendo el usuario:', err && err.message);
+    return res.status(503).json({ error: 'service_unavailable', message: 'No se pudo resolver el usuario. Inténtalo de nuevo' });
   }
 };
 

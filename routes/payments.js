@@ -1109,10 +1109,11 @@ async function resolveAppUser(req, res, next) {
   try {
     let user = null;
     if (req.firebaseUser && req.firebaseUser.uid) {
-      user = await User.findOrCreateFromFirebase({
-        uid: req.firebaseUser.uid,
-        phoneNumber: req.firebaseUser.phone_number || req.firebaseUser.phone || null,
-      });
+      // Único punto de creación de usuarios (models/User.js)
+      user = await User.findOrCreateSpectator(
+        req.firebaseUser.uid,
+        req.firebaseUser.phone_number || req.firebaseUser.phone || null
+      );
     } else if (req.user && req.user.id) {
       user = await User.findById(req.user.id).select('_id email').lean();
     }
@@ -1122,8 +1123,9 @@ async function resolveAppUser(req, res, next) {
     req.appUserEmail = user.email || null;
     return next();
   } catch (err) {
+    // El token ya es válido: un fallo aquí es del servidor (503, no 401)
     console.error('[checkout] fallo resolviendo usuario:', err?.message || err);
-    return res.status(401).json({ error: 'unauthorized', message: 'No autorizado' });
+    return res.status(503).json({ error: 'service_unavailable', message: 'No se pudo resolver el usuario. Inténtalo de nuevo' });
   }
 }
 

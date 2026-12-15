@@ -20,7 +20,6 @@ const {
 const mongoose = require("mongoose");
 // Nombres públicos: nunca nada derivado del teléfono (utils/publicName.js)
 const {
-  neutralAlias,
   publicUsername,
   publicDisplayName,
   sanitizePublicUser,
@@ -217,19 +216,12 @@ router.post(
       let user = await resolveUserFromRequest(req);
       let isNewUser = false;
 
-      // Si no existe y venimos con Firebase, crea espectador mínimo
+      // Si no existe y venimos con Firebase, crea espectador mínimo (único punto
+      // de creación: models/User.js findOrCreateSpectator, atómico)
       if (!user && req.firebaseUser && req.firebaseUser.uid) {
-        isNewUser = true;
-        const phone = req.firebaseUser.phone_number || "";
-        // username neutro del _id (antes: "user_" + 6 últimos dígitos del teléfono)
-        const _id = new mongoose.Types.ObjectId();
-        user = await User.create({
-          _id,
-          username: neutralAlias(_id),
-          phoneNumber: phone,
-          firebaseUid: req.firebaseUser.uid,
-          role: "spectator",
-        });
+        const r = await User.findOrCreateSpectatorDetailed(req.firebaseUser.uid, req.firebaseUser.phone_number);
+        user = r.user;
+        isNewUser = r.created;
       }
 
       if (!user) return res.status(404).json({ message: "Usuario no encontrado" });
@@ -268,20 +260,12 @@ router.post("/ensure", anyAuth, ensureUserId, async (req, res) => {
     let user = await resolveUserFromRequest(req);
     let isNewUser = false;
 
-    // Si no existe aún pero venimos con Firebase, lo creamos básico
+    // Si no existe aún pero venimos con Firebase, lo creamos básico (único punto
+    // de creación: models/User.js findOrCreateSpectator, atómico)
     if (!user && req.firebaseUser && req.firebaseUser.uid) {
-      isNewUser = true;
-      const phone = req.firebaseUser.phone_number || "";
-      // username neutro del _id (antes: "user_" + 6 últimos dígitos del teléfono)
-      const _id = new mongoose.Types.ObjectId();
-
-      user = await User.create({
-        _id,
-        username: neutralAlias(_id),
-        phoneNumber: phone,
-        firebaseUid: req.firebaseUser.uid,
-        role: "spectator",
-      });
+      const r = await User.findOrCreateSpectatorDetailed(req.firebaseUser.uid, req.firebaseUser.phone_number);
+      user = r.user;
+      isNewUser = r.created;
     }
 
     if (!user) {
