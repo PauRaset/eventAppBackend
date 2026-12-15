@@ -847,7 +847,6 @@ async function _eventBelongsToClub(ev, club) {
   return clubPeople.some((x) => creatorIds.has(x) || creatorIds.has(_cleanEmail(x)));
 }
 
-/** true si el evento terminó hace más de CHECKIN_GRACE_AFTER_END_MS. Antes de empezar: false. */
 /**
  * Check-in (M1), SOLO informativo para el portero: edad del titular de la
  * entrada en la fecha del evento. Titular: el usuario asignado; si no, quien
@@ -881,6 +880,7 @@ async function _checkinAgeFields(ticket, ev) {
   }
 }
 
+/** true si el evento terminó hace más de CHECKIN_GRACE_AFTER_END_MS. Antes de empezar: false. */
 function _eventEndedTooLongAgo(ev, now = Date.now()) {
   const start = ev?.startAt || ev?.date || null;
   const startMs = start ? new Date(start).getTime() : NaN;

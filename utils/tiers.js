@@ -34,6 +34,13 @@ function plain(t) {
   return t && typeof t.toObject === 'function' ? t.toObject() : t;
 }
 
+/** containsAlcohol que ya tenía la tanda (por tierId); false si es nueva. */
+function existingAlcohol(raw, existingById) {
+  const id = typeof raw.tierId === 'string' ? raw.tierId.trim() : '';
+  const ex = id ? existingById.get(id) : null;
+  return !!(ex && ex.containsAlcohol === true);
+}
+
 /**
  * Sanea el array de tiers que llega del cliente.
  * - IGNORA sold y reserved si vienen: son del sistema, nunca del club.
@@ -45,13 +52,6 @@ function plain(t) {
  * - No mezcla tandas gratis (0 €) y de pago: errorCode 'mixed_free_and_paid_tiers'.
  * Devuelve { tiers, error, errorCode? } — error es un string legible o null.
  */
-/** containsAlcohol que ya tenía la tanda (por tierId); false si es nueva. */
-function existingAlcohol(raw, existingById) {
-  const id = typeof raw.tierId === 'string' ? raw.tierId.trim() : '';
-  const ex = id ? existingById.get(id) : null;
-  return !!(ex && ex.containsAlcohol === true);
-}
-
 function sanitizeTiers(incoming, existingTiers = []) {
   if (!Array.isArray(incoming)) {
     return { tiers: [], error: 'ticketTiers debe ser una lista' };
