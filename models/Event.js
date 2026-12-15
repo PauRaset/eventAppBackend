@@ -134,6 +134,10 @@ const ticketTierSchema = new mongoose.Schema(
     // Ventana de venta opcional (early bird, etc.)
     salesStart: { type: Date, default: null },
     salesEnd:   { type: Date, default: null },
+
+    // El tramo incluye alcohol (consumición, botella...): exige 18 años en la
+    // fecha del evento aunque el evento sea +16 (utils/eventAge.js).
+    containsAlcohol: { type: Boolean, default: false },
   },
   { _id: false }
 );
@@ -238,6 +242,11 @@ const eventSchema = new mongoose.Schema(
 
     // Extra
     age:   { type: Number, default: 18 },
+    // Edad mínima para entrar (fase M1): solo 16, 18 o 21 (utils/eventAge.js,
+    // EVENT_MIN_AGES). SIN valor por defecto a propósito: sin el campo cuenta
+    // como 18 (los eventos anteriores son +18). Leer siempre con eventMinAge().
+    // `age` (arriba) es el texto informativo antiguo y no se usa para bloquear.
+    minAge: { type: Number },
     dressCode: { type: String, default: "" },
     price: { type: Number, default: 0 },
 

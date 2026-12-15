@@ -14,6 +14,11 @@ const OrderSchema = new mongoose.Schema(
     phone:     { type: String, default: null },
     email:     { type: String, default: null, index: true },
     buyerName: { type: String, default: '' },
+    // Compra web sin cuenta (/direct): el comprador marcó "Declaro tener <N>
+    // años o más". Cuándo y qué edad declaró (la del evento, o 18 si el tramo
+    // lleva alcohol). null en compras desde la app (allí se comprueba la edad).
+    ageDeclaredAt:  { type: Date, default: null },
+    ageDeclaredMin: { type: Number, default: null },
 
     /* -------- Negocio / evento -------- */
     clubId:   { type: String, default: null, index: true },

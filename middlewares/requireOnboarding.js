@@ -73,6 +73,8 @@ function applyMode(req, user, reason, who = "self") {
           who,
           reason: reason.error,
           ...(reason.missingOnboarding ? { missing: reason.missingOnboarding } : {}),
+          // Edad mínima que no cumple (alta, evento o tramo con alcohol)
+          ...(reason.minAge ? { minAge: reason.minAge } : {}),
         })
     );
     return null;
