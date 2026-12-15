@@ -2462,7 +2462,7 @@ async function loadOwnTicketForAssignment(req, logTag) {
   }
 
   const ticket = await Ticket.findById(ticketId)
-    .select("_id eventId status ownerUserId email claimToken assignedToUserId channel")
+    .select("_id eventId status ownerUserId email claimToken assignedToUserId channel ticketTypeId")
     .lean();
   if (!ticket) {
     return { status: 404, body: { error: "not_found", message: "Entrada no encontrada" } };
@@ -2758,6 +2758,13 @@ async function assignmentConflict(res, ticketId) {
   return res.status(409).json({ error: "conflict", message: "La entrada ha cambiado, inténtalo de nuevo" });
 }
 
+/** Evento (campos de edad) y tramo de una entrada, para comprobar la edad de quien la recibe. */
+async function ticketAgeContext(ticket) {
+  if (!ticket || !mongoose.isValidObjectId(String(ticket.eventId || ""))) return { event: null, tier: null };
+  const event = await Event.findById(ticket.eventId).select(EVENT_AGE_FIELDS).lean();
+  return { event, tier: eventAge.findTier(event, ticket.ticketTypeId) };
+}
+
 /**
  * Asignación a un USUARIO de la app ({ userId }). Sin enlace: el destinatario la
  * ve en su perfil. Sustituye cualquier asignación previa (enlace o usuario):
@@ -2801,6 +2808,19 @@ async function assignToAppUser(req, res, ticket) {
       return block.error === "underage"
         ? res.status(409).json({ error: "recipient_underage", message: "Esta persona no puede recibir entradas" })
         : res.status(409).json({ error: "recipient_onboarding_required", message: "Esta persona aún no ha completado su registro en la app" });
+    }
+    // Edad del destinatario para ESTE evento (y el tramo, si lleva alcohol), en
+    // la fecha del evento (M1). Sin decir su edad: solo la mínima del evento.
+    const ctx = await ticketAgeContext(ticket);
+    const ageBlock = ctx.event
+      ? enforceAge(req, recipientFull, eventAge.ageCheck(recipientFull, ctx.event, ctx.tier), "recipient")
+      : null;
+    if (ageBlock) {
+      return res.status(409).json({
+        error: "recipient_age_restricted",
+        minAge: ageBlock.minAge,
+        message: "Esta persona no tiene la edad mínima para esta entrada",
+      });
     }
   }
   const updated = await Ticket.findOneAndUpdate(
@@ -2993,7 +3013,8 @@ async function isClaimTicketOwner(req, ticket, me) {
  *  - log:   sin sesión o sin el alta, deja pasar y lo registra.
  *  - true:  hace falta sesión en la app (401 { reason: 'login_required' }) y el
  *           alta completa con la edad mínima de registro (403 onboarding_required
- *           / underage). El primero que la abre queda guardado en
+ *           / underage) y la edad mínima del evento / tramo (403
+ *           event_age_restricted / tier_age_restricted, M1). El primero que la abre queda guardado en
  *           claimedByUserId y, desde entonces, el enlace solo enseña el QR a esa
  *           persona y al dueño de la entrada (ownerUserId); cualquier otro recibe
  *           el mismo 404 que un enlace no válido. El dueño al abrirla no la
@@ -3030,6 +3051,14 @@ async function claimGate(req, ticket) {
   const block = checkOnboarding(req, me, "recipient");
   if (block) {
     return { block: { status: 403, body: { ok: false, reason: block.error, ...block } } };
+  }
+
+  // Edad mínima del evento (y 18 si el tramo lleva alcohol) en la fecha del
+  // evento (M1): 403 event_age_restricted / tier_age_restricted. No la reclama.
+  const ctx = await ticketAgeContext(ticket);
+  const ageBlock = ctx.event ? enforceAge(req, me, eventAge.ageCheck(me, ctx.event, ctx.tier), "recipient") : null;
+  if (ageBlock) {
+    return { block: { status: 403, body: { ok: false, reason: ageBlock.error, ...ageBlock } } };
   }
 
   // Primera persona (que no sea el dueño) que la abre: queda atada a ella.
