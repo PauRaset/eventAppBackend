@@ -622,7 +622,7 @@ async function renderDirectLanding(req, res) {
     const isTiers = state.options.length > 1 || (state.options[0] && state.options[0].tierId);
     const tiersHtml = isTiers
       ? state.options.map((o) => `<label class="tier">
-<input type="radio" name="tier" value="${escapeHtml(o.tierId)}" data-price="${o.price}" data-fee="${o.fee}" data-minage="${o.minAge}"${o === selected ? ' checked' : ''}>
+<input type="radio" name="tier" value="${escapeHtml(o.tierId)}" data-price="${o.price}" data-fee="${o.fee}"${askAge ? ` data-minage="${o.minAge}"` : ''}${o === selected ? ' checked' : ''}>
 <span class="name">${escapeHtml(o.name)}${o.remaining !== null && o.remaining <= 20 ? `<span class="left">Quedan ${o.remaining}</span>` : ''}</span>
 <span class="price">${escapeHtml(formatEUR(o.price))}</span></label>`).join('')
       : `<div class="row"><span>Entrada</span><span class="price-big">${escapeHtml(formatEUR(selected.price))}</span></div>`;
@@ -633,13 +633,12 @@ async function renderDirectLanding(req, res) {
       ? `<label class="row" style="margin-top:12px;justify-content:flex-start;gap:8px"><input type="checkbox" name="ageDeclared" value="1" required> <span id="ageText">Declaro tener ${selected.minAge} años o más</span></label>
 <input type="hidden" name="ageMin" id="ageMin" value="${selected.minAge}">`
       : '';
-    purchaseHtml = `<form method="post" action="${escapeHtml(req.baseUrl + req.path)}" class="card" id="buy" data-fee="${selected.fee}" data-price="${selected.price}" data-minage="${selected.minAge}">
+    purchaseHtml = `<form method="post" action="${escapeHtml(req.baseUrl + req.path)}" class="card" id="buy" data-fee="${selected.fee}" data-price="${selected.price}"${askAge ? ` data-minage="${selected.minAge}"` : ''}>
 ${tiersHtml}
 <div class="row" style="margin-top:12px"><label for="qty">Cantidad</label><select id="qty" name="qty">${qtyOptions}</select></div>
 <p class="fee" id="fee"${selected.fee > 0 ? '' : ' hidden'}>+ ${escapeHtml(formatEUR(selected.fee))} de gastos de gestión por entrada</p>
 <div class="row total"><span>Total</span><span id="total"></span></div>
-${hidden}
-${ageHtml}
+${hidden}${ageHtml ? `\n${ageHtml}` : ''}
 <button type="submit">Comprar entradas</button>
 <p class="small">Pago seguro con Stripe. Recibirás las entradas por email.</p>
 </form>
@@ -648,9 +647,9 @@ ${ageHtml}
 function eur(n){try{return new Intl.NumberFormat('es-ES',{style:'currency',currency:'EUR'}).format(n)}catch(e){return n.toFixed(2)+' €'}}
 function upd(){var r=f.querySelector('input[name=tier]:checked');var p=parseFloat(r?r.dataset.price:f.dataset.price)||0;
 var g=parseFloat(r?r.dataset.fee:f.dataset.fee)||0;var q=parseInt(f.qty.value,10)||1;
-if(fe){fe.hidden=!(g>0);fe.textContent='+ '+eur(g)+' de gastos de gestión por entrada'}
-var a=(r?r.dataset.minage:f.dataset.minage)||'18';var at=document.getElementById('ageText');var am=document.getElementById('ageMin');
-if(at){at.textContent='Declaro tener '+a+' años o más';am.value=a}
+if(fe){fe.hidden=!(g>0);fe.textContent='+ '+eur(g)+' de gastos de gestión por entrada'}${askAge ? `
+var at=document.getElementById('ageText');var am=document.getElementById('ageMin');
+if(at){var a=(r?r.dataset.minage:f.dataset.minage)||'18';at.textContent='Declaro tener '+a+' años o más';am.value=a}` : ''}
 t.textContent=eur(Math.round(q*(Math.round(p*100)+Math.round(g*100)))/100)}
 f.addEventListener('change',upd);upd();
 f.addEventListener('submit',function(){var b=f.querySelector('button');b.disabled=true;b.textContent='Abriendo el pago…'});})();
