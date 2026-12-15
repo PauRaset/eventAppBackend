@@ -2977,12 +2977,29 @@ const claimLimiter = rateLimit({
  *  - log:   sin sesión o sin el alta, deja pasar y lo registra.
  *  - true:  hace falta sesión en la app (401 { reason: 'login_required' }) y el
  *           alta completa con la edad mínima de registro (403 onboarding_required
- *           / underage). Se guarda claimedByUserId (el primero que la abre).
- * -> { block: null, userId } | { block: { status, body } }
+ *           / underage). El primero que la abre queda guardado en
+ *           claimedByUserId y, desde entonces, el enlace solo enseña el QR a esa
+ *           persona y al dueño de la entrada (ownerUserId); cualquier otro recibe
+ *           el mismo 404 que un enlace no válido. El dueño al abrirla no la
+ *           reclama (si no, al comprobar su propio enlace dejaría fuera al amigo).
+ * En log se guarda igual el primero, pero a los demás solo se les registra
+ * (claim_not_claimer) y se les deja pasar.
+ * -> { block: null } | { notFound: true } | { block: { status, body } }
  */
-async function claimGate(req) {
+/** ¿Es quien abre el enlace el dueño de la entrada? ownerUserId es el _id de Mongo o el uid de Firebase. */
+async function isClaimTicketOwner(req, ticket, me) {
+  const owner = String(ticket.ownerUserId || "");
+  if (!owner) return false;
+  if (owner === String(me._id)) return true;
+  if (req.firebaseUser && req.firebaseUser.uid && owner === String(req.firebaseUser.uid)) return true;
+  if (mongoose.isValidObjectId(owner)) return false;
+  const u = await User.findById(me._id).select("firebaseUid").lean();
+  return !!(u && u.firebaseUid && String(u.firebaseUid) === owner);
+}
+
+async function claimGate(req, ticket) {
   const mode = onboardingMode();
-  if (mode === "false") return { block: null, userId: null };
+  if (mode === "false") return { block: null };
 
   let me = await onboardingSessionUser(req);
   if (!me && req.firebaseUser && req.firebaseUser.uid) {
@@ -2992,14 +3009,36 @@ async function claimGate(req) {
   }
   if (!me) {
     const reason = applyMode(req, null, { error: "login_required" }, "recipient");
-    if (!reason) return { block: null, userId: null };
+    if (!reason) return { block: null };
     return { block: { status: 401, body: { ok: false, reason: "login_required", error: "login_required", message: "Inicia sesión en la app para ver tu entrada" } } };
   }
+
+  const myId = String(me._id);
+  const isOwner = await isClaimTicketOwner(req, ticket, me);
+  // Otra persona ya la ha reclamado: 404 genérico (antes que el alta, para no
+  // dar pistas de que el enlace existe a quien no le toca)
+  const notClaimer = (claimedBy) => !isOwner && !!claimedBy && String(claimedBy) !== myId;
+  if (notClaimer(ticket.claimedByUserId) && applyMode(req, me, { error: "claim_not_claimer" }, "recipient")) {
+    return { notFound: true };
+  }
+
   const block = checkOnboarding(req, me, "recipient");
   if (block) {
     return { block: { status: 403, body: { ok: false, reason: block.error, ...block } } };
   }
-  return { block: null, userId: String(me._id) };
+
+  // Primera persona (que no sea el dueño) que la abre: queda atada a ella.
+  // Atómico: si dos la abren a la vez, solo una gana; la otra recibe el 404.
+  if (!isOwner && !ticket.claimedByUserId) {
+    const r = await Ticket.updateOne({ _id: ticket._id, claimedByUserId: null }, { $set: { claimedByUserId: myId } });
+    if (!Number(r?.nModified ?? r?.modifiedCount ?? 0)) {
+      const now = await Ticket.findById(ticket._id).select("claimedByUserId").lean();
+      if (notClaimer(now && now.claimedByUserId) && applyMode(req, me, { error: "claim_not_claimer" }, "recipient")) {
+        return { notFound: true };
+      }
+    }
+  }
+  return { block: null };
 }
 
 ticketClaimRouter.get("/claim/:claimToken", claimLimiter, authenticateToken.optionalAnyAuth, async (req, res) => {
@@ -3012,7 +3051,7 @@ ticketClaimRouter.get("/claim/:claimToken", claimLimiter, authenticateToken.opti
     if (!/^[A-Za-z0-9_-]{16,64}$/.test(claimToken)) return notFound();
 
     const ticket = await Ticket.findOne({ claimToken })
-      .select("_id serial status eventId orderId ticketTypeId assignedToName claimedAt channel")
+      .select("_id serial status eventId orderId ticketTypeId assignedToName claimedAt channel ownerUserId claimedByUserId")
       .lean();
     if (ticket && ticket.channel === "list") {
       return res.status(400).json({ error: "guest_list_not_transferable", message: "Las plazas de lista son personales" });
@@ -3021,11 +3060,10 @@ ticketClaimRouter.get("/claim/:claimToken", claimLimiter, authenticateToken.opti
     if (!ticket || ticket.status === "refunded" || ticket.status === "cancelled" || !ticket.serial) return notFound();
 
     // Alta y edad de quien la recibe (antes de enseñar el QR)
-    const gate = await claimGate(req);
+    // y, con el control activo, que sea quien la reclamó primero (o el dueño)
+    const gate = await claimGate(req, ticket);
+    if (gate.notFound) return notFound();
     if (gate.block) return res.status(gate.block.status).json(gate.block.body);
-    if (gate.userId) {
-      await Ticket.updateOne({ _id: ticket._id, claimedByUserId: null }, { $set: { claimedByUserId: gate.userId } });
-    }
 
     const ev = mongoose.isValidObjectId(String(ticket.eventId))
       ? await Event.findById(ticket.eventId)
