@@ -1755,6 +1755,55 @@ exports.listClubClaims = async (req, res) => {
   }
 };
 
+/**
+ * GET /api/promotions/clubs/:clubId/redemptions?limit=200  (portal, M1)
+ * Premios canjeados en el club, el más reciente primero, con el premio que se
+ * dio: rewardGiven 'standard' (el normal), 'minor' (el de menores) o 'none'
+ * (menor en un nivel sin premio para menores: se cerró sin premio). Los
+ * canjeados antes de M1 salen como 'standard'. Sin datos personales: userId.
+ * -> { ok, redemptions: [{ userId, levelNumber, levelTitle, redeemedAt, rewardGiven, rewardTitle }] }
+ */
+exports.listClubRedemptions = async (req, res) => {
+  try {
+    const { clubId } = req.params;
+    if (!isValidObjectId(clubId)) {
+      return res.status(400).json({ ok: false, error: 'Invalid clubId' });
+    }
+
+    if (!(await canManageClub(req, clubId))) {
+      return res.status(403).json({ ok: false, error: 'Forbidden' });
+    }
+
+    const limit = Math.min(Math.max(parseInt(req.query.limit || '200', 10) || 200, 1), 500);
+
+    const docs = await UserClubPromotionProgress.find({ club: clubId, 'levels.rewardRedeemed': true })
+      .select('user levels.levelNumber levels.title levels.reward.title levels.rewardRedeemed levels.rewardRedeemedAt levels.rewardGiven levels.rewardGivenTitle')
+      .lean();
+
+    const redemptions = [];
+    for (const d of docs) {
+      for (const l of d.levels || []) {
+        if (l.rewardRedeemed !== true) continue;
+        const rewardGiven = l.rewardGiven || 'standard';
+        redemptions.push({
+          userId: d.user ? String(d.user) : null,
+          levelNumber: Number(l.levelNumber),
+          levelTitle: l.title || '',
+          redeemedAt: l.rewardRedeemedAt || null,
+          rewardGiven,
+          rewardTitle: rewardGiven === 'none' ? '' : (l.rewardGivenTitle || l.reward?.title || ''),
+        });
+      }
+    }
+    redemptions.sort((a, b) => new Date(b.redeemedAt || 0) - new Date(a.redeemedAt || 0));
+
+    return res.json({ ok: true, clubId, redemptions: redemptions.slice(0, limit) });
+  } catch (e) {
+    console.error('[promotions] listClubRedemptions error:', e);
+    return res.status(500).json({ ok: false, error: 'Server error' });
+  }
+};
+
 exports.approveClaim = async (req, res) => {
   try {
     const { claimId } = req.params;

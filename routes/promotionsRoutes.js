@@ -40,6 +40,10 @@ router.post('/claims/:claimId/cancel', requireFirebase, promotionsController.can
 // GET /api/promotions/clubs/:clubId/claims?status=pending
 router.get('/clubs/:clubId/claims', anyAuthWithId, promotionsController.listClubClaims);
 
+// Premios canjeados en el club y cuál se dio (normal, de menores o ninguno) (M1)
+// GET /api/promotions/clubs/:clubId/redemptions?limit=200
+router.get('/clubs/:clubId/redemptions', anyAuthWithId, promotionsController.listClubRedemptions);
+
 // Aprobar claim (club valida)
 // POST /api/promotions/claims/:claimId/approve
 router.post('/claims/:claimId/approve', anyAuthWithId, promotionsController.approveClaim);
