@@ -9,6 +9,7 @@ const sharp = require("sharp");
 const User = require("../models/User");
 const Event = require("../models/Event");
 const { accessInfo } = require("../utils/accessType");
+const { ageInfo } = require("../utils/eventAge"); // minAge del evento (M1)
 const { eventAvailability } = require("../utils/stock");
 // Nombres públicos: nunca nada derivado del teléfono (utils/publicName.js)
 const {
@@ -206,7 +207,7 @@ router.get("/me/attending", anyAuth, ensureUserId, async (req, res) => {
     const userId = req.user.id;
     const events = await Event.find({ attendees: userId })
       // accessType/price/aforo/vendidas/tandas: para accessInfo y eventAvailability
-      .select("title date image createdBy accessType price capacity ticketsSold ticketsReserved ticketTiers salesStart salesEnd")
+      .select("title date image createdBy accessType price capacity ticketsSold ticketsReserved ticketTiers salesStart salesEnd minAge")
       .sort({ date: -1 })
       .lean();
 
@@ -216,6 +217,7 @@ router.get("/me/attending", anyAuth, ensureUserId, async (req, res) => {
       date: e.date,
       imageUrl: absUrlFromUpload(req, e.image),
       ...accessInfo(e), // accessType + requiresTicket: qué botón mostrar sin pedir el detalle
+      ...ageInfo(e), // minAge (sin el campo = 18)
       ...eventAvailability(e), // soldOut + spotsLeft (sin consultas extra)
     }));
 
@@ -994,7 +996,7 @@ router.get("/:id/attending", optionalAnyAuth, async (req, res) => {
 
     const events = await Event.find({ attendees: user._id })
       // accessType/price/aforo/vendidas/tandas: para accessInfo y eventAvailability
-      .select("title date image createdBy accessType price capacity ticketsSold ticketsReserved ticketTiers salesStart salesEnd")
+      .select("title date image createdBy accessType price capacity ticketsSold ticketsReserved ticketTiers salesStart salesEnd minAge")
       .sort({ date: -1 })
       .lean();
 
@@ -1004,6 +1006,7 @@ router.get("/:id/attending", optionalAnyAuth, async (req, res) => {
       date: e.date,
       imageUrl: absUrlFromUpload(req, e.image),
       ...accessInfo(e), // accessType + requiresTicket: qué botón mostrar sin pedir el detalle
+      ...ageInfo(e), // minAge (sin el campo = 18)
       ...eventAvailability(e), // soldOut + spotsLeft (sin consultas extra)
     }));
 

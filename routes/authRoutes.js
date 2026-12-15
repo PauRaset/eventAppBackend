@@ -6,6 +6,7 @@ const router = express.Router();
 const User = require("../models/User");
 const Event = require("../models/Event"); // <- para /me/attending
 const { accessInfo } = require("../utils/accessType");
+const { ageInfo } = require("../utils/eventAge"); // minAge del evento (M1)
 const { eventAvailability } = require("../utils/stock");
 const { publicGuestListField } = require("../utils/publicGuestList");
 const multer = require("../uploads/multerConfig"); // si lo usas así
@@ -474,6 +475,7 @@ router.get("/me/attending", anyAuth, ensureUserId, async (req, res) => {
       ...ev,
       createdBy: sanitizePublicUser(ev.createdBy), // username público, sin teléfono
       ...accessInfo(ev), // accessType + requiresTicket: qué botón mostrar sin pedir el detalle
+      ...ageInfo(ev), // minAge (sin el campo = 18)
       ...eventAvailability(ev), // soldOut + spotsLeft (sin consultas extra)
       ...publicGuestListField(ev), // lista de promotores: solo la parte pública
       categories: Array.isArray(ev.categories)
@@ -510,6 +512,7 @@ router.get("/users/me/attending", anyAuth, ensureUserId, async (req, res) => {
       ...ev,
       createdBy: sanitizePublicUser(ev.createdBy), // username público, sin teléfono
       ...accessInfo(ev), // accessType + requiresTicket: qué botón mostrar sin pedir el detalle
+      ...ageInfo(ev), // minAge (sin el campo = 18)
       ...eventAvailability(ev), // soldOut + spotsLeft (sin consultas extra)
       ...publicGuestListField(ev), // lista de promotores: solo la parte pública
       categories: Array.isArray(ev.categories)
