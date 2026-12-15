@@ -13,6 +13,9 @@ const { publicDisplayName } = require('../utils/publicName'); // nombres públic
 const { resolveFeeConfig, computeFeeCents, feeForPriceEUR, feeConfigSnapshot, eurToCents } = require('../utils/platformFee');
 // Lista de promotores de precio reducido (POST /checkout con listPromoterCode)
 const { checkGuestList, reserveListQuota, MIN_LIST_PRICE_CENTS } = require('../utils/guestList');
+// Compra web sin cuenta (M1): casilla "Declaro tener <N> años o más"
+const { tierMinAge, findTier } = require('../utils/eventAge');
+const { onboardingMode } = require('../utils/onboarding');
 
 // Respuesta para eventos gratuitos en las rutas de compra (Stripe no admite 0 €).
 //  free_limited: la plaza se reserva gratis desde la app (POST /api/events/:id/reserve) -> 400
@@ -572,6 +575,10 @@ async function renderDirectLanding(req, res) {
   // especial del evento o del club, la misma que cobrará POST /direct)
   const feeCfg = await resolveFeeConfig({ event });
   state.options.forEach((o) => { o.fee = platformFeeFor(feeCfg, o.price); });
+  // Edad que se declara (M1): la del evento, o 18 si la tanda lleva alcohol.
+  // Con ONBOARDING_ENFORCED=false no se pide (como antes).
+  const askAge = onboardingMode() !== 'false';
+  state.options.forEach((o) => { o.minAge = tierMinAge(event, findTier(event, o.tierId)); });
   const minPrice = state.options.length ? Math.min(...state.options.map((o) => o.price)) : null;
 
   const pageUrl = `${req.protocol}://${req.get('host')}${req.originalUrl}`;
@@ -615,19 +622,24 @@ async function renderDirectLanding(req, res) {
     const isTiers = state.options.length > 1 || (state.options[0] && state.options[0].tierId);
     const tiersHtml = isTiers
       ? state.options.map((o) => `<label class="tier">
-<input type="radio" name="tier" value="${escapeHtml(o.tierId)}" data-price="${o.price}" data-fee="${o.fee}"${o === selected ? ' checked' : ''}>
+<input type="radio" name="tier" value="${escapeHtml(o.tierId)}" data-price="${o.price}" data-fee="${o.fee}" data-minage="${o.minAge}"${o === selected ? ' checked' : ''}>
 <span class="name">${escapeHtml(o.name)}${o.remaining !== null && o.remaining <= 20 ? `<span class="left">Quedan ${o.remaining}</span>` : ''}</span>
 <span class="price">${escapeHtml(formatEUR(o.price))}</span></label>`).join('')
       : `<div class="row"><span>Entrada</span><span class="price-big">${escapeHtml(formatEUR(selected.price))}</span></div>`;
     const qtyOptions = Array.from({ length: state.maxQty }, (_, i) => i + 1)
       .map((n) => `<option value="${n}"${n === qty ? ' selected' : ''}>${n}</option>`)
       .join('');
-    purchaseHtml = `<form method="post" action="${escapeHtml(req.baseUrl + req.path)}" class="card" id="buy" data-fee="${selected.fee}" data-price="${selected.price}">
+    const ageHtml = askAge
+      ? `<label class="row" style="margin-top:12px;justify-content:flex-start;gap:8px"><input type="checkbox" name="ageDeclared" value="1" required> <span id="ageText">Declaro tener ${selected.minAge} años o más</span></label>
+<input type="hidden" name="ageMin" id="ageMin" value="${selected.minAge}">`
+      : '';
+    purchaseHtml = `<form method="post" action="${escapeHtml(req.baseUrl + req.path)}" class="card" id="buy" data-fee="${selected.fee}" data-price="${selected.price}" data-minage="${selected.minAge}">
 ${tiersHtml}
 <div class="row" style="margin-top:12px"><label for="qty">Cantidad</label><select id="qty" name="qty">${qtyOptions}</select></div>
 <p class="fee" id="fee"${selected.fee > 0 ? '' : ' hidden'}>+ ${escapeHtml(formatEUR(selected.fee))} de gastos de gestión por entrada</p>
 <div class="row total"><span>Total</span><span id="total"></span></div>
 ${hidden}
+${ageHtml}
 <button type="submit">Comprar entradas</button>
 <p class="small">Pago seguro con Stripe. Recibirás las entradas por email.</p>
 </form>
@@ -637,6 +649,8 @@ function eur(n){try{return new Intl.NumberFormat('es-ES',{style:'currency',curre
 function upd(){var r=f.querySelector('input[name=tier]:checked');var p=parseFloat(r?r.dataset.price:f.dataset.price)||0;
 var g=parseFloat(r?r.dataset.fee:f.dataset.fee)||0;var q=parseInt(f.qty.value,10)||1;
 if(fe){fe.hidden=!(g>0);fe.textContent='+ '+eur(g)+' de gastos de gestión por entrada'}
+var a=(r?r.dataset.minage:f.dataset.minage)||'18';var at=document.getElementById('ageText');var am=document.getElementById('ageMin');
+if(at){at.textContent='Declaro tener '+a+' años o más';am.value=a}
 t.textContent=eur(Math.round(q*(Math.round(p*100)+Math.round(g*100)))/100)}
 f.addEventListener('change',upd);upd();
 f.addEventListener('submit',function(){var b=f.querySelector('button');b.disabled=true;b.textContent='Abriendo el pago…'});})();
@@ -765,6 +779,35 @@ async function startDirectCheckout(req, res) {
           message: 'Las entradas de este evento no se venden online.',
           event,
         });
+      }
+
+      // Declaración de edad (M1): "Declaro tener <N> años o más", con N la edad
+      // del evento o 18 si la tanda lleva alcohol. ONBOARDING_ENFORCED: false no
+      // la pide; log la registra si falta; true -> 400 age_declaration_required.
+      // ageMin: la edad que vio en la casilla; si es menor que la de la tanda
+      // que se vende (p. ej. la elegida se agotó), no vale.
+      const ageMode = onboardingMode();
+      const requiredAge = tierMinAge(event, tierSale ? tierSale.tier : null);
+      const ageChecked = ['1', 'on', 'true', 'yes'].includes(String(input.ageDeclared ?? '').trim().toLowerCase());
+      const shownAge = /^\d{1,3}$/.test(String(input.ageMin ?? '').trim()) ? Number(input.ageMin) : requiredAge;
+      const ageDeclared = ageChecked && shownAge >= requiredAge;
+      if (ageMode !== 'false' && !ageDeclared) {
+        if (ageMode === 'log') {
+          console.warn(`[onboarding] habría bloqueado POST /api/payments/direct/:eventId ${JSON.stringify({ eventId: String(event._id), reason: 'age_declaration_required', minAge: requiredAge })}`);
+        } else {
+          if (req.accepts(['html', 'json']) === 'json') {
+            return res.status(400).json({
+              error: 'age_declaration_required',
+              minAge: requiredAge,
+              message: `Para comprar tienes que declarar que tienes ${requiredAge} años o más`,
+            });
+          }
+          return sendInfoPage(res, 400, {
+            title: 'Falta confirmar tu edad',
+            message: `Para comprar tienes que declarar que tienes ${requiredAge} años o más.`,
+            event,
+          });
+        }
       }
 
       // Cantidad del formulario (1..10, como la app)
@@ -935,6 +978,8 @@ async function startDirectCheckout(req, res) {
         reservationCounted,
         expiresAt: new Date(Date.now() + RESERVATION_MS),
         clientIp,
+        // Declaración de edad de la compra web (M1)
+        ...(ageDeclared ? { ageDeclaredAt: new Date(), ageDeclaredMin: requiredAge } : {}),
         // Importes en céntimos y comisión usada (lo que se manda a Stripe)
         subtotalCents: toCents(unit) * qty,
         applicationFeeCents: applicationFee,
