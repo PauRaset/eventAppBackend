@@ -13,6 +13,8 @@ const {
   autoRewardTitle,
   validateReward,
   rewardTypeOptions,
+  REWARD_TITLE_MAX,
+  REWARD_DESCRIPTION_MAX,
 } = require('../utils/rewardTypes');
 const {
   isPhotoMission,
@@ -381,10 +383,45 @@ function normalizeRewardInput(reward = {}) {
   };
 }
 
-/** Primer premio incoherente de una lista de niveles normalizados, o null. */
+/**
+ * Premio para menores (M1) tal como llega del portal:
+ *   no viene (undefined)             -> undefined (se conserva el que había)
+ *   null, '', false o sin textos     -> null (el nivel se queda sin él)
+ *   { title, description }           -> { title, description } recortados
+ *   cualquier otra cosa              -> { invalid: true } (lo rechaza la validación)
+ */
+function normalizeMinorRewardInput(raw) {
+  if (raw === undefined) return undefined;
+  if (raw === null || raw === '' || raw === false) return null;
+  if (typeof raw !== 'object' || Array.isArray(raw)) return { invalid: true };
+  const title = String(raw.title ?? '').trim();
+  const description = String(raw.description ?? '').trim();
+  if (!title && !description) return null;
+  return { title, description };
+}
+
+/** Problema del premio para menores de un nivel normalizado (mismos límites que el normal), o null. */
+function validateMinorReward(minorReward) {
+  if (!minorReward) return null;
+  if (minorReward.invalid) {
+    return { error: 'invalid_minor_reward', field: 'minorReward', message: 'El premio para menores debe ser { title, description } o null' };
+  }
+  if (!minorReward.title) {
+    return { error: 'minor_reward_title_required', field: 'minorReward.title', message: 'El premio para menores necesita un título' };
+  }
+  if (minorReward.title.length > REWARD_TITLE_MAX) {
+    return { error: 'minor_reward_title_too_long', field: 'minorReward.title', maxLength: REWARD_TITLE_MAX, message: `El título del premio para menores no puede pasar de ${REWARD_TITLE_MAX} caracteres` };
+  }
+  if (minorReward.description.length > REWARD_DESCRIPTION_MAX) {
+    return { error: 'minor_reward_description_too_long', field: 'minorReward.description', maxLength: REWARD_DESCRIPTION_MAX, message: `La descripción del premio para menores no puede pasar de ${REWARD_DESCRIPTION_MAX} caracteres` };
+  }
+  return null;
+}
+
+/** Primer premio incoherente (el normal o el de menores) de una lista de niveles normalizados, o null. */
 function findInvalidReward(levels) {
   for (const level of levels) {
-    const problem = validateReward(level.reward);
+    const problem = validateReward(level.reward) || validateMinorReward(level.minorReward);
     if (problem) return { ...problem, levelNumber: level.levelNumber };
   }
   return null;
@@ -411,6 +448,9 @@ function normalizeLevelInput(level = {}, idx = 0) {
     visibleInApp: typeof level.visibleInApp === 'boolean' ? level.visibleInApp : true,
     // Apta para menores (M1): solo un booleano; si no, false
     minorsAllowed: level.minorsAllowed === true,
+    // Premio para menores (M1). Sin la clave si no viene: quien guarda decide
+    // si conserva el que había.
+    ...(level.minorReward !== undefined ? { minorReward: normalizeMinorRewardInput(level.minorReward) } : {}),
     version: Number.isFinite(Number(level.version)) ? Number(level.version) : 1,
   };
 }
@@ -431,6 +471,9 @@ function serializeLevelDoc(doc) {
     active: !!obj.active,
     visibleInApp: obj.visibleInApp !== false,
     minorsAllowed: obj.minorsAllowed === true,
+    minorReward: obj.minorReward && obj.minorReward.title
+      ? { title: obj.minorReward.title, description: obj.minorReward.description || '' }
+      : null,
     version: obj.version || 1,
     missions: Array.isArray(obj.missions)
       ? obj.missions
@@ -2079,6 +2122,7 @@ exports.upsertClubLevel = async (req, res) => {
             active: prev.active,
             visibleInApp: prev.visibleInApp,
             minorsAllowed: prev.minorsAllowed === true,
+            minorReward: prev.minorReward || null,
             version: prev.version,
             missions: prev.missions,
           }
@@ -2189,12 +2233,18 @@ exports.upsertClubLevelOverrides = async (req, res) => {
 
     const current = await ensureClubTemplates(clubId);
 
-    // minorsAllowed (M1): si el portal no lo manda en un nivel, se conserva el
-    // que tenía (un portal antiguo no lo pone a false sin querer).
-    const prevMinors = new Map(current.map((d) => [Number(d.levelNumber), d.minorsAllowed === true]));
+    // minorsAllowed y minorReward (M1): si el portal no los manda en un nivel,
+    // se conservan los que tenía (un portal antiguo no los borra sin querer).
+    const prevByLevel = new Map(current.map((d) => [Number(d.levelNumber), d]));
     payloadLevels.forEach((level, idx) => {
+      const prev = prevByLevel.get(Number(docsToInsert[idx].levelNumber));
       if (typeof level?.minorsAllowed !== 'boolean') {
-        docsToInsert[idx].minorsAllowed = prevMinors.get(Number(docsToInsert[idx].levelNumber)) === true;
+        docsToInsert[idx].minorsAllowed = prev?.minorsAllowed === true;
+      }
+      if (level?.minorReward === undefined) {
+        docsToInsert[idx].minorReward = prev?.minorReward && prev.minorReward.title
+          ? { title: prev.minorReward.title, description: prev.minorReward.description || '' }
+          : null;
       }
     });
 

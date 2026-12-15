@@ -117,6 +117,17 @@ const RewardSchema = new Schema(
   { _id: false }
 );
 
+// Premio alternativo para menores de 18 (fase M1): solo texto, con los mismos
+// límites que el premio normal (utils/rewardTypes.js). Un menor lo ve y lo
+// canjea en lugar del premio normal.
+const MinorRewardSchema = new Schema(
+  {
+    title: { type: String, required: true, maxlength: 80 },
+    description: { type: String, default: '', maxlength: 300 },
+  },
+  { _id: false }
+);
+
 const PromotionLevelTemplateSchema = new Schema(
   {
     /**
@@ -167,10 +178,14 @@ const PromotionLevelTemplateSchema = new Schema(
     // Control de visibilidad en la app
     visibleInApp: { type: Boolean, default: true },
 
-    // Apta para menores (fase M1). Un menor de 18 (edad de HOY) solo ve y solo
-    // puede completar o canjear los niveles con minorsAllowed: true (con
-    // ONBOARDING_ENFORCED=true). Por defecto false: los premios suelen ser alcohol.
+    // Premio para menores (fase M1, con ONBOARDING_ENFORCED=true). Un menor de
+    // 18 (edad de HOY) ve todos los niveles y completa sus misiones, pero solo
+    // canjea los niveles con minorReward (canjea ese) o con minorsAllowed: true
+    // (el premio normal ya es apto, p. ej. una entrada gratis). minorReward
+    // manda sobre minorsAllowed. Por defecto: ninguno (los premios suelen ser
+    // alcohol).
     minorsAllowed: { type: Boolean, default: false },
+    minorReward: { type: MinorRewardSchema, default: null },
 
     // Versión por si quieres migraciones futuras
     version: { type: Number, default: 1 },

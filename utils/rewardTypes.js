@@ -82,6 +82,8 @@ function rewardTypeOptions() {
 module.exports = {
   REWARD_TYPES,
   REWARD_LABELS,
+  REWARD_TITLE_MAX,
+  REWARD_DESCRIPTION_MAX,
   normalizeRewardType,
   autoRewardTitle,
   validateReward,
