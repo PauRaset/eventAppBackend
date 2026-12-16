@@ -6,6 +6,7 @@ const router = express.Router();
 const User = require("../models/User");
 const Event = require("../models/Event"); // <- para /me/attending
 const { accessInfo } = require("../utils/accessType");
+const { parseBooleanInput } = require("../utils/privacy"); // isPrivate en /update
 const { ageInfo } = require("../utils/eventAge"); // minAge del evento (M1)
 const { eventAvailability } = require("../utils/stock");
 const { publicGuestListField } = require("../utils/publicGuestList");
@@ -443,9 +444,12 @@ router.put("/update", anyAuth, ensureUserId, async (req, res) => {
       user.bio = bio;
     }
 
-    // isPrivate: booleano
-    if (typeof isPrivate !== 'undefined') {
-      user.isPrivate = Boolean(isPrivate);
+    // isPrivate: true/"true" -> true, false/"false" -> false; cualquier otro
+    // valor se ignora (como los demás campos de esta ruta con tipo incorrecto).
+    // Antes era Boolean(isPrivate): el texto "false" se guardaba como true.
+    const isPrivateValue = parseBooleanInput(isPrivate);
+    if (isPrivateValue !== undefined) {
+      user.isPrivate = isPrivateValue;
     }
 
     await user.save();
