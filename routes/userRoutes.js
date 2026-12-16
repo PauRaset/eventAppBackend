@@ -11,6 +11,7 @@ const Event = require("../models/Event");
 const { accessInfo } = require("../utils/accessType");
 const { ageInfo } = require("../utils/eventAge"); // minAge del evento (M1)
 const { eventAvailability } = require("../utils/stock");
+const { resolveViewerId } = require("../utils/privacy");
 // Nombres públicos: nunca nada derivado del teléfono (utils/publicName.js)
 const {
   publicUsername,
@@ -683,18 +684,11 @@ async function resolveUserByAnyId(id) {
   return User.findOne(userKeyFilter(id)).lean();
 }
 
-async function resolveViewerMongoId(req) {
-  if (req.user && req.user.id) return String(req.user.id);
-
-  const firebaseUid = req.firebaseUser && req.firebaseUser.uid
-    ? String(req.firebaseUser.uid)
-    : '';
-
-  if (!firebaseUid) return '';
-
-  const viewer = await User.findOne({ firebaseUid }).select('_id').lean();
-  return viewer?._id ? String(viewer._id) : '';
-}
+// _id de Mongo de quien consulta ('' sin sesión), con token de Firebase o JWT.
+// Antes, con Firebase, req.user no existía en estas rutas (optionalAnyAuth
+// solo rellena req.firebaseUser) y el viewer llegaba vacío: un seguidor no
+// veía el contenido "solo seguidores". Lógica única en utils/privacy.js.
+const resolveViewerMongoId = resolveViewerId;
 
 function userFollowsTarget(viewerId, targetUser) {
   if (!viewerId || !targetUser) return false;
@@ -976,7 +970,7 @@ router.get("/:id/attending", optionalAnyAuth, async (req, res) => {
     if (!user) return res.status(404).json({ message: "Usuario no encontrado" });
 
     // Privacy gate: si el perfil es privado, solo el dueño puede ver asistencias.
-    const viewerMongoId = req.user && req.user.id ? String(req.user.id) : "";
+    const viewerMongoId = await resolveViewerId(req); // _id de Mongo también con token de Firebase
     const viewerUid = req.firebaseUser && req.firebaseUser.uid ? String(req.firebaseUser.uid) : "";
     const targetMongoId = String(user._id);
     const targetUid = user.firebaseUid ? String(user.firebaseUid) : "";
@@ -1031,7 +1025,7 @@ router.get("/:id", optionalAnyAuth, async (req, res) => {
 
     if (!user) return res.status(404).json({ message: "Usuario no encontrado" });
 
-    const viewerMongoId = req.user && req.user.id ? String(req.user.id) : "";
+    const viewerMongoId = await resolveViewerId(req); // _id de Mongo también con token de Firebase
     const viewerUid = req.firebaseUser && req.firebaseUser.uid ? String(req.firebaseUser.uid) : "";
     const targetMongoId = String(user._id);
     const targetUid = user.firebaseUid ? String(user.firebaseUid) : "";

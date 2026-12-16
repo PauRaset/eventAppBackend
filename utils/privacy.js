@@ -82,6 +82,63 @@ function canSee(viewer, target, kind) {
   return false; // 'private'
 }
 
+/* ------------------------------------------------------------------
+   Quién consulta (viewer), SIEMPRE como User de Mongo.
+   Las rutas llegan con identidades distintas según el middleware:
+     - req.user.id: _id de Mongo (JWT propio, ensureUserId) o el uid de
+       Firebase (middlewares/authMiddleware.js con token de Firebase)
+     - req.firebaseUser.uid: uid de Firebase (anyAuth/optionalAnyAuth de
+       userRoutes, que no rellenan req.user)
+   NO crea usuarios: sin cuenta -> null (anónimo).
+------------------------------------------------------------------- */
+const VIEWER_FIELDS = '_id firebaseUid following role';
+
+function viewerKeys(req) {
+  const keys = [];
+  const add = (v) => {
+    const s = v == null ? '' : String(v).trim();
+    if (s && !keys.includes(s)) keys.push(s);
+  };
+  add(req && req.user && (req.user.id || req.user._id));
+  add(req && req.firebaseUser && req.firebaseUser.uid);
+  return keys;
+}
+
+/** User (lean) de quien consulta, o null. Cachea en req.viewer (una consulta por petición). */
+async function resolveViewer(req) {
+  if (req && req.viewer !== undefined) return req.viewer;
+  const User = require('../models/User');
+  const keys = viewerKeys(req);
+  let viewer = null;
+  if (keys.length) {
+    const or = [];
+    for (const k of keys) {
+      if (/^[a-fA-F0-9]{24}$/.test(k)) or.push({ _id: k });
+      or.push({ firebaseUid: k });
+    }
+    viewer = await User.findOne({ $or: or }).select(VIEWER_FIELDS).lean();
+  }
+  if (req) req.viewer = viewer;
+  return viewer;
+}
+
+/** _id de Mongo (string) de quien consulta, o '' sin sesión. */
+async function resolveViewerId(req) {
+  const v = await resolveViewer(req);
+  return v ? String(v._id) : '';
+}
+
+/** Middleware: deja req.viewer resuelto (null si anónimo). Nunca corta la petición. */
+async function attachViewer(req, _res, next) {
+  try {
+    await resolveViewer(req);
+  } catch (e) {
+    console.warn('[privacy] no se pudo resolver el viewer:', e?.message || e);
+    req.viewer = null;
+  }
+  next();
+}
+
 module.exports = {
   VISIBILITY_VALUES,
   VISIBILITY_KEYS,
@@ -90,4 +147,7 @@ module.exports = {
   isAcceptedFollower,
   isBlocked,
   canSee,
+  resolveViewer,
+  resolveViewerId,
+  attachViewer,
 };
