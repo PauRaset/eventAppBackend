@@ -2,6 +2,20 @@ const mongoose = require("mongoose");
 const bcrypt = require("bcryptjs");
 const { neutralAlias } = require("../utils/publicName");
 
+/* Visibilidad de asistencias por defecto (decisión de producto, opción B):
+   - CUENTAS NUEVAS: 'public' (raíz y privacySettings).
+   - Usuarios existentes que no la tienen guardada: 'followers', como siempre
+     (sin migración). Por eso el default es una función: Mongoose también
+     aplica los defaults al LEER un documento antiguo sin el campo (y el
+     pre-save lo guardaría); con isNew solo los documentos nuevos reciben
+     'public'. Los upserts (findOrCreateSpectatorDetailed) lo ponen explícito.
+   El perfil privado (isPrivate) sigue mandando: utils/privacy.js canSee. */
+const NEW_ACCOUNT_ATTENDANCES_VISIBILITY = "public";
+const LEGACY_ATTENDANCES_VISIBILITY = "followers";
+function attendancesVisibilityDefault() {
+  return this && this.isNew === true ? NEW_ACCOUNT_ATTENDANCES_VISIBILITY : LEGACY_ATTENDANCES_VISIBILITY;
+}
+
 // Esquema compatible con login clásico + Firebase (teléfono)
 const userSchema = new mongoose.Schema(
   {
@@ -29,7 +43,7 @@ const userSchema = new mongoose.Schema(
       attendancesVisibility: {
         type: String,
         enum: ["public", "followers", "private"],
-        default: "followers",
+        default: attendancesVisibilityDefault, // cuentas nuevas: 'public'
       },
       momentsVisibility: {
         type: String,
@@ -46,7 +60,7 @@ const userSchema = new mongoose.Schema(
     attendancesVisibility: {
       type: String,
       enum: ["public", "followers", "private"],
-      default: "followers",
+      default: attendancesVisibilityDefault, // cuentas nuevas: 'public'
       index: true,
     },
 
@@ -673,7 +687,14 @@ userSchema.statics.findOrCreateSpectatorDetailed = async function (uid, phone) {
 
     // 3) Crear (atómico)
     const _id = new mongoose.Types.ObjectId();
-    const insert = { _id, username: neutralAlias(_id), role: "spectator" };
+    const insert = {
+      _id,
+      username: neutralAlias(_id),
+      role: "spectator",
+      // Cuenta nueva: asistencias públicas (en un upsert el default no sabe que es nueva)
+      attendancesVisibility: NEW_ACCOUNT_ATTENDANCES_VISIBILITY,
+      "privacySettings.attendancesVisibility": NEW_ACCOUNT_ATTENDANCES_VISIBILITY,
+    };
     if (phoneNumber) insert.phoneNumber = phoneNumber;
     try {
       const res = await User.findOneAndUpdate(

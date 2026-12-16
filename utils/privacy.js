@@ -16,6 +16,9 @@
 
 const VISIBILITY_VALUES = ['public', 'followers', 'private'];
 const VISIBILITY_KEYS = ['attendancesVisibility', 'momentsVisibility', 'locationVisibility'];
+// Defectos cuando el usuario NO tiene el campo guardado (usuarios antiguos).
+// Las cuentas nuevas se crean con attendancesVisibility 'public' guardado
+// (models/User.js); a los antiguos sin el campo no se les cambia nada.
 const VISIBILITY_DEFAULTS = {
   attendancesVisibility: 'followers',
   momentsVisibility: 'followers',
