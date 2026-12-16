@@ -1610,26 +1610,14 @@ function approvedOnly(list) {
 
 /* -------------------------------------------------------------
    Normalizador público de usuario (para asistentes)
+   Solo se llama con asistentes que quien consulta PUEDE ver (canSee en
+   attendeesHandler): los demás ya no salen. Antes, los perfiles privados
+   salían como "priv_<hash>" sin nombre ni foto también para sus seguidores.
+   `private: false` se mantiene: para la app, private:true significa
+   "anónimo, sin nombre ni foto" (event_detail_screen.dart).
 ------------------------------------------------------------- */
 function shapePublicUser(req, u) {
   if (!u) return null;
-
-  // Cuenta privada: NO exponemos identidad (ni nombre, ni foto, ni id real).
-  // Enviamos un id OPACO (hash estable, no reversible al perfil) para que el
-  // cliente la coloque como "presencia" sin poder abrir su perfil.
-  if (u.isPrivate) {
-    const anonId =
-      "priv_" +
-      crypto.createHash("sha1").update(String(u._id)).digest("hex").slice(0, 12);
-    return {
-      id: anonId,
-      private: true,
-      username: "",
-      displayName: "",
-      profilePicture: null,
-      avatarUrl: null,
-    };
-  }
 
   // Nunca del teléfono: sin username (o derivado de él) -> alias neutro del _id
   const username = publicUsername(u);
@@ -2101,35 +2089,52 @@ router.get("/map", optionalUserId, async (req, res) => {
 });
 
 /* ------------------------------------------------------------------
-   Devuelve asistentes
-   - ?full=1 -> lista plana de usuarios (frontend la admite)
-   - sin ?full -> { attendees: [...] } (compat)
-   - alias: /:id/attendees/populated -> fuerza full
+   Asistentes de un evento (la app: "ver asistentes")
+   - Requiere sesión (401 sin token). Mismo formato en las tres variantes
+     (?full=1, /populated y sin nada): { attendees, total, hidden }. La app
+     ya lee { attendees: [...] } en las tres (home_screen/event_detail_screen).
+   - Solo los asistentes que quien consulta puede ver según
+     canSee(viewer, asistente, 'attendances') (utils/privacy.js): perfil
+     privado y visibilidad de asistencias de cada uno. Los demás no salen
+     (ni como "priv_"): cuentan en hidden. total = asistentes con cuenta.
+   - Campos públicos de siempre (shapePublicUser): nunca teléfono ni email.
 ------------------------------------------------------------------- */
-async function attendeesHandler(req, res, forceFull = false) {
+// Lo que lee shapePublicUser (igual que antes) + lo que necesita canSee
+const ATTENDEE_FIELDS =
+  "username displayName profilePicture phoneNumber isPrivate attendancesVisibility privacySettings";
+
+async function attendeesHandler(req, res) {
   try {
     const id = req.params.id;
-    const full = forceFull || req.query.full === "1" || req.query.full === "true";
 
     if (!mongoose.isValidObjectId(id)) {
       return res.status(400).json({ message: "ID de evento inválido" });
     }
 
-    const event = await Event.findById(id)
-      .populate("attendees", "username displayName profilePicture phoneNumber isPrivate")
-      .lean();
-
+    const event = await Event.findById(id).select("_id attendees").lean();
     if (!event) return res.status(404).json({ message: "Evento no encontrado" });
 
-    const list = (event.attendees || []).map((u) => shapePublicUser(req, u)).filter(Boolean);
+    const viewer = await resolveViewer(req);
+    if (!viewer) return res.status(401).json({ message: "Usuario no autenticado" });
 
+    const ids = Array.isArray(event.attendees) ? event.attendees : [];
+    // followers: solo si incluye a quien consulta ($elemMatch), no el array entero
+    const users = ids.length
+      ? await User.find({ _id: { $in: ids } })
+          .select(ATTENDEE_FIELDS)
+          .select({ followers: { $elemMatch: { $eq: viewer._id } } })
+          .lean()
+      : [];
+    const byId = new Map(users.map((u) => [String(u._id), u]));
+    // Mismo orden que en el evento; cuentas borradas que siguen en el array: fuera
+    const existing = ids.map((x) => byId.get(String(x))).filter(Boolean);
+    const visible = existing.filter((u) => canSee(viewer, u, "attendances"));
 
-    if (full) {
-      // lista directa (frontend lo soporta)
-      return res.json(list);
-    }
-    // compat: objeto con clave attendees
-    return res.json({ attendees: list });
+    return res.json({
+      attendees: visible.map((u) => shapePublicUser(req, u)).filter(Boolean),
+      total: existing.length,
+      hidden: existing.length - visible.length,
+    });
   } catch (err) {
     console.error("[GET /events/:id/attendees] error:", err);
     res.status(500).json({ message: "Error obteniendo asistentes" });
@@ -3393,8 +3398,9 @@ router.get("/:id/tiers/admin", anyAuth, ensureUserId, async (req, res) => {
   }
 });
 
-router.get("/:id/attendees", (req, res) => attendeesHandler(req, res, false));
-router.get("/:id/attendees/populated", (req, res) => attendeesHandler(req, res, true));
+// Requieren sesión (privacidad): sin token 401
+router.get("/:id/attendees", anyAuth, ensureUserId, attendeesHandler);
+router.get("/:id/attendees/populated", anyAuth, ensureUserId, attendeesHandler);
 
 /* ------------------------------------------------------------------
    DETALLE DE EVENTO (público; calcula isOwner si hay usuario)
