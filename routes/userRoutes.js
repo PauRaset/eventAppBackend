@@ -11,7 +11,7 @@ const Event = require("../models/Event");
 const { accessInfo } = require("../utils/accessType");
 const { ageInfo } = require("../utils/eventAge"); // minAge del evento (M1)
 const { eventAvailability } = require("../utils/stock");
-const { resolveViewerId } = require("../utils/privacy");
+const { resolveViewerId, privacyUpdateFromBody } = require("../utils/privacy");
 // Nombres públicos: nunca nada derivado del teléfono (utils/publicName.js)
 const {
   publicUsername,
@@ -525,7 +525,8 @@ router.get("/me", anyAuth, ensureUserId, async (req, res) => {
 
 /* -------------------------------------------------------------
    PATCH/PUT /api/users/me  (actualiza perfil)
-   Campos permitidos: username, entName, wUser, isPrivate y privacidad.
+   Campos permitidos: username, entName, wUser, isPrivate y privacidad
+   ($set parcial: solo los que llegan; un valor inválido -> 400 sin tocar nada).
    `role` NO: el rol solo lo fija el backend en sus flujos (alta, aprobación
    de un club desde el admin del registro). Si llega, se ignora en silencio
    (sin error, para no romper clientes antiguos). Antes se aceptaba y
@@ -537,54 +538,30 @@ function normalizeVisibility(value, fallback = "followers") {
   return fallback;
 }
 
-function sanitizeProfileUpdate(body) {
-  const allowed = ["username", "entName", "wUser", "isPrivate"];
-  const out = {};
-
-  for (const k of allowed) {
-    if (typeof body[k] !== "undefined") out[k] = body[k];
+/**
+ * Cambios del perfil que llegan en el body, SOLO esos (para un $set parcial):
+ * username, entName, wUser, isPrivate y las visibilidades (raíz o
+ * privacySettings). Antes, guardar una sola visibilidad devolvía las otras
+ * dos a su valor por defecto y cualquier valor raro se convertía en el
+ * defecto. Ahora un valor inválido -> 400 y no se toca nada.
+ * -> { set } | { error: { status, body } }
+ */
+function sanitizeProfileUpdate(body = {}) {
+  const set = {};
+  for (const k of ["username", "entName", "wUser"]) {
+    if (typeof body[k] !== "undefined") set[k] = body[k];
   }
-
-  const incomingPrivacy = body.privacySettings && typeof body.privacySettings === "object"
-    ? body.privacySettings
-    : {};
-
-  const attendancesVisibility = normalizeVisibility(
-    body.attendancesVisibility || incomingPrivacy.attendancesVisibility,
-    "followers"
-  );
-  const momentsVisibility = normalizeVisibility(
-    body.momentsVisibility || incomingPrivacy.momentsVisibility,
-    "followers"
-  );
-  const locationVisibility = normalizeVisibility(
-    body.locationVisibility || incomingPrivacy.locationVisibility,
-    "private"
-  );
-
-  if (
-    typeof body.attendancesVisibility !== "undefined" ||
-    typeof body.momentsVisibility !== "undefined" ||
-    typeof body.locationVisibility !== "undefined" ||
-    body.privacySettings
-  ) {
-    out.attendancesVisibility = attendancesVisibility;
-    out.momentsVisibility = momentsVisibility;
-    out.locationVisibility = locationVisibility;
-    out.privacySettings = {
-      attendancesVisibility,
-      momentsVisibility,
-      locationVisibility,
-    };
-  }
-
-  return out;
+  const privacy = privacyUpdateFromBody(body);
+  if (privacy.error) return { error: privacy.error };
+  return { set: { ...set, ...privacy.set } };
 }
 
 // Mismo manejador para PATCH y PUT /api/users/me
 async function updateMeHandler(req, res) {
   try {
-    const update = sanitizeProfileUpdate(req.body);
+    const parsed = sanitizeProfileUpdate(req.body || {});
+    if (parsed.error) return res.status(parsed.error.status).json(parsed.error.body);
+    const update = parsed.set;
 
     // Username: solo si cambia. Espectadores: formato del alta (se guarda en
     // minúsculas). Todos: único sin distinguir mayúsculas (409 username_taken).
@@ -596,7 +573,10 @@ async function updateMeHandler(req, res) {
       if (check.unchanged) delete update.username;
       else update.username = check.value;
     }
-    const user = await User.findByIdAndUpdate(req.user.id, update, { new: true }).lean();
+    // $set parcial: solo lo que ha llegado (sin nada que cambiar, se lee tal cual)
+    const user = Object.keys(update).length
+      ? await User.findByIdAndUpdate(req.user.id, { $set: update }, { new: true, runValidators: true }).lean()
+      : await User.findById(req.user.id).lean();
     if (!user) return res.status(404).json({ message: "Usuario no encontrado" });
 
     return res.json({

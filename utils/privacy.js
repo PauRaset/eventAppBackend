@@ -153,7 +153,59 @@ function attendanceInfo(event, viewerId) {
   };
 }
 
+/* ------------------------------------------------------------------
+   Ajustes de privacidad que llegan en un body
+------------------------------------------------------------------- */
+/** true/"true" -> true, false/"false" -> false; cualquier otra cosa -> undefined (inválido). */
+function parseBooleanInput(value) {
+  if (value === true || value === 'true') return true;
+  if (value === false || value === 'false') return false;
+  return undefined;
+}
+
+/**
+ * Cambios de privacidad del body, SOLO los que llegan (para un $set parcial):
+ *   isPrivate (booleano estricto) y las tres visibilidades, en la raíz o
+ *   dentro de privacySettings (la raíz manda si llegan las dos).
+ * -> { set: { campo: valor, 'privacySettings.x': valor, ... } }  (vacío si no llega nada)
+ *  | { error: { status: 400, body } } con el primer valor inválido (no se toca nada)
+ */
+function privacyUpdateFromBody(body = {}) {
+  const set = {};
+  const bad = (error, field, message) => ({ error: { status: 400, body: { error, field, message } } });
+
+  if (body.isPrivate !== undefined) {
+    const v = parseBooleanInput(body.isPrivate);
+    if (v === undefined) return bad('invalid_boolean', 'isPrivate', 'isPrivate debe ser true o false');
+    set.isPrivate = v;
+  }
+
+  const ps = body.privacySettings;
+  if (ps !== undefined && (ps === null || typeof ps !== 'object' || Array.isArray(ps))) {
+    return bad('invalid_privacy_settings', 'privacySettings', 'privacySettings debe ser un objeto');
+  }
+  for (const key of VISIBILITY_KEYS) {
+    const fromRoot = body[key] !== undefined;
+    const fromNested = !fromRoot && ps && ps[key] !== undefined;
+    if (!fromRoot && !fromNested) continue;
+    const raw = fromRoot ? body[key] : ps[key];
+    const value = typeof raw === 'string' ? raw.toLowerCase().trim() : raw;
+    if (!VISIBILITY_VALUES.includes(value)) {
+      return bad(
+        'invalid_visibility',
+        fromRoot ? key : `privacySettings.${key}`,
+        `${key} debe ser uno de: ${VISIBILITY_VALUES.join(', ')}`
+      );
+    }
+    set[key] = value;
+    set[`privacySettings.${key}`] = value; // los dos sitios del modelo, sincronizados
+  }
+  return { set };
+}
+
 module.exports = {
+  parseBooleanInput,
+  privacyUpdateFromBody,
   attendanceInfo,
   VISIBILITY_VALUES,
   VISIBILITY_KEYS,
