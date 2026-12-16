@@ -130,6 +130,8 @@ const requireEventAge = require("../middlewares/requireEventAge");
 const { eventAgeBlock, enforceAge, EVENT_AGE_FIELDS } = requireEventAge;
 const eventAge = require("../utils/eventAge");
 const { ageInfo } = eventAge;
+// Privacidad: attendeesCount/iAttend en los listados y canSee en los asistentes
+const { attendanceInfo, resolveViewerId, resolveViewer, canSee } = require("../utils/privacy");
 
 // Inicializa firebase-admin (y permite usar admin directamente)
 require("../middlewares/firebaseAdmin");
@@ -1856,6 +1858,7 @@ router.get("/mine", anyAuth, ensureUserId, async (req, res) => {
 router.get("/", optionalUserId, async (req, res) => {
   try {
     const events = await Event.find().populate("createdBy", "username phoneNumber profilePicture displayName").lean();
+    const viewerId = await resolveViewerId(req); // una sola consulta, para iAttend
 
     const formattedEvents = events.map((event) => {
       // normaliza fotos a objetos con url absoluta (manteniendo compatibilidad)
@@ -1864,7 +1867,9 @@ router.get("/", optionalUserId, async (req, res) => {
         .filter(Boolean);
 
       return {
+        // TODO FASE B: quitar `attendees` (ids de todos los asistentes) cuando la app use attendeesCount/iAttend
         ...event,
+        ...attendanceInfo(event, viewerId), // attendeesCount + iAttend (false sin sesión)
         imageUrl: absUrlFromUpload(req, event.image),
         ...accessInfo(event), // accessType + requiresTicket (la app no interpreta precios)
         ...ageInfo(event), // minAge (sin el campo = 18)
@@ -1895,14 +1900,20 @@ router.get("/", optionalUserId, async (req, res) => {
  * por evento (misma composición de helpers). La usa la página pública del
  * promotor (routes/publicPromoterRoutes.js). `event`: documento lean con
  * createdBy populado ("username phoneNumber profilePicture displayName").
+ * Privacidad: SIN el array `attendees` (ids de los asistentes; ni la web
+ * /p/[slug] ni la app lo leen); en su lugar attendeesCount e iAttend
+ * (viewerId: _id de Mongo de quien consulta; la página pública no tiene
+ * sesión -> iAttend false).
  */
-function formatEventCard(req, event) {
+function formatEventCard(req, event, viewerId = "") {
   const photos = approvedOnly(event.photos)
     .map((p) => toPhotoTileAbs(req, p, req.user?.id || null))
     .filter(Boolean);
 
+  const { attendees, ...rest } = event; // eslint-disable-line no-unused-vars
   return {
-    ...event,
+    ...rest,
+    ...attendanceInfo(event, viewerId), // attendeesCount + iAttend
     imageUrl: absUrlFromUpload(req, event.image),
     ...accessInfo(event), // accessType + requiresTicket (la app no interpreta precios)
     ...ageInfo(event), // minAge (sin el campo = 18)
@@ -1957,6 +1968,7 @@ router.get("/search", optionalUserId, async (req, res) => {
       .limit(40)
       .populate("createdBy", "username phoneNumber profilePicture displayName")
       .lean();
+    const viewerId = await resolveViewerId(req); // una sola consulta, para iAttend
 
     const formattedEvents = events.map((event) => {
       const photos = approvedOnly(event.photos)
@@ -1964,7 +1976,9 @@ router.get("/search", optionalUserId, async (req, res) => {
         .filter(Boolean);
 
       return {
+        // TODO FASE B: quitar `attendees` (ids de todos los asistentes) cuando la app use attendeesCount/iAttend
         ...event,
+        ...attendanceInfo(event, viewerId), // attendeesCount + iAttend (false sin sesión)
         imageUrl: absUrlFromUpload(req, event.image),
         ...accessInfo(event), // accessType + requiresTicket (la app no interpreta precios)
         ...ageInfo(event), // minAge (sin el campo = 18)
@@ -2053,6 +2067,7 @@ router.get("/map", optionalUserId, async (req, res) => {
     };
 
     const events = await Event.find(filter, projection).lean();
+    const viewerId = await resolveViewerId(req); // una sola consulta, para iAttend
 
     const result = events.map((e) => ({
       _id: e._id,
@@ -2070,7 +2085,7 @@ router.get("/map", optionalUserId, async (req, res) => {
         ? e.categories
         : parseCategoriesMaybe(e.categories),
       clubId: e.clubId,
-      attendeesCount: Array.isArray(e.attendees) ? e.attendees.length : 0,
+      ...attendanceInfo(e, viewerId), // attendeesCount (como antes) + iAttend (false sin sesión)
       ...accessInfo(e),
       ...ageInfo(e), // minAge (sin el campo = 18)
       ...eventAvailability(e), // soldOut + spotsLeft (sin consultas extra)
@@ -3475,9 +3490,13 @@ router.get("/:id", optionalUserId, async (req, res) => {
     // El portal lo obtiene en GET /api/events/:id/qr (solo quien gestiona el evento).
     const obj = event.toObject();
     delete obj.qrToken;
+    const viewerId = await resolveViewerId(req); // para iAttend
 
     const formattedEvent = {
+      // TODO FASE B: quitar `attendees` (ids de todos los asistentes) cuando la app
+      // y el portal (página del evento: attendees.length) usen attendeesCount/iAttend
       ...obj,
+      ...attendanceInfo(obj, viewerId), // attendeesCount + iAttend (false sin sesión)
       imageUrl: absUrlFromUpload(req, obj.image),
       ...accessInfo(obj), // accessType + requiresTicket (la app no interpreta precios)
       ...ageInfo(obj), // minAge (sin el campo = 18)
@@ -4686,7 +4705,10 @@ router.post("/:id/attend", anyAuth, ensureUserId, requireOnboardingToAttend, asy
     // 5) Responder (misma forma que antes: _id + lista de asistentes ya actualizada)
     return res.json({
       _id: after._id,
+      // TODO FASE B: quitar `attendees` (ids de todos los asistentes) cuando la app use attendeesCount/iAttend
       attendees,
+      attendeesCount: attendees.length,
+      iAttend: !!attendedNow,
     });
   } catch (error) {
     console.error("Error al alternar asistencia:", error);

@@ -139,7 +139,22 @@ async function attachViewer(req, _res, next) {
   next();
 }
 
+/* ------------------------------------------------------------------
+   Asistencia en los listados de eventos (FASE A): el número total y si
+   asiste quien consulta, sin enseñar quién más va. Usa el array attendees
+   ya cargado (sin consultas extra). viewerId: _id de Mongo o '' sin sesión.
+------------------------------------------------------------------- */
+function attendanceInfo(event, viewerId) {
+  const list = event && Array.isArray(event.attendees) ? event.attendees : [];
+  const vid = viewerId ? String(viewerId) : '';
+  return {
+    attendeesCount: list.length,
+    iAttend: !!vid && list.some((a) => String(a && a._id != null ? a._id : a) === vid),
+  };
+}
+
 module.exports = {
+  attendanceInfo,
   VISIBILITY_VALUES,
   VISIBILITY_KEYS,
   VISIBILITY_DEFAULTS,
