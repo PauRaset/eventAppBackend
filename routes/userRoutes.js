@@ -11,7 +11,7 @@ const Event = require("../models/Event");
 const { accessInfo } = require("../utils/accessType");
 const { ageInfo } = require("../utils/eventAge"); // minAge del evento (M1)
 const { eventAvailability } = require("../utils/stock");
-const { resolveViewerId, privacyUpdateFromBody } = require("../utils/privacy");
+const { resolveViewer, privacyUpdateFromBody, canSee, visibilityOf, isAcceptedFollower } = require("../utils/privacy");
 // Nombres públicos: nunca nada derivado del teléfono (utils/publicName.js)
 const {
   publicUsername,
@@ -532,12 +532,6 @@ router.get("/me", anyAuth, ensureUserId, async (req, res) => {
    (sin error, para no romper clientes antiguos). Antes se aceptaba y
    cualquiera podía ponerse role "club".
 ------------------------------------------------------------- */
-function normalizeVisibility(value, fallback = "followers") {
-  const raw = (value || fallback).toString().toLowerCase().trim();
-  if (["public", "followers", "private"].includes(raw)) return raw;
-  return fallback;
-}
-
 /**
  * Cambios del perfil que llegan en el body, SOLO esos (para un $set parcial):
  * username, entName, wUser, isPrivate y las visibilidades (raíz o
@@ -664,31 +658,12 @@ async function resolveUserByAnyId(id) {
   return User.findOne(userKeyFilter(id)).lean();
 }
 
-// _id de Mongo de quien consulta ('' sin sesión), con token de Firebase o JWT.
-// Antes, con Firebase, req.user no existía en estas rutas (optionalAnyAuth
-// solo rellena req.firebaseUser) y el viewer llegaba vacío: un seguidor no
-// veía el contenido "solo seguidores". Lógica única en utils/privacy.js.
-const resolveViewerMongoId = resolveViewerId;
-
-function userFollowsTarget(viewerId, targetUser) {
-  if (!viewerId || !targetUser) return false;
-
-  const followers = Array.isArray(targetUser.followers) ? targetUser.followers : [];
-  return followers.some((id) => String(id) === String(viewerId));
-}
-
-function visibilityFor(targetUser, key, fallback) {
-  const nested = targetUser?.privacySettings && typeof targetUser.privacySettings === "object"
-    ? targetUser.privacySettings[key]
-    : null;
-  return normalizeVisibility(targetUser?.[key] || nested, fallback);
-}
-
-function canViewByVisibility({ visibility, isOwner, viewerId, targetUser }) {
-  if (isOwner) return true;
-  if (visibility === "public") return true;
-  if (visibility === "followers") return userFollowsTarget(viewerId, targetUser);
-  return false;
+// Privacidad de perfiles: TODO pasa por utils/privacy.js (canSee). Quien
+// consulta se resuelve siempre a su User de Mongo (resolveViewer), también con
+// token de Firebase (antes llegaba vacío y un seguidor no veía lo de "solo
+// seguidores": Fallo A). Sin sesión no se ve el contenido de nadie.
+function isSameUser(viewer, target) {
+  return !!(viewer && target && String(viewer._id) === String(target._id));
 }
 
 function rawPhotoValue(photo) {
@@ -725,23 +700,13 @@ router.get('/:id/moments', optionalAnyAuth, async (req, res) => {
     const target = await resolveUserByAnyId(req.params.id);
     if (!target) return res.status(404).json({ message: 'Usuario no encontrado' });
 
-    const viewerId = await resolveViewerMongoId(req);
+    // Sin sesión: 401. Con sesión: canSee(viewer, target, 'moments') o 403.
+    const viewer = await resolveViewer(req);
+    if (!viewer) return res.status(401).json({ message: 'Usuario no autenticado' });
     const targetId = String(target._id);
-    const targetUid = target.firebaseUid ? String(target.firebaseUid) : '';
-    const viewerUid = req.firebaseUser && req.firebaseUser.uid ? String(req.firebaseUser.uid) : '';
-    const isOwner =
-      (viewerId && viewerId === targetId) ||
-      (viewerUid && targetUid && viewerUid === targetUid);
+    const isOwner = isSameUser(viewer, target);
 
-    const momentsVisibility = visibilityFor(target, "momentsVisibility", target.isPrivate ? "followers" : "public");
-    const canSeeMoments = canViewByVisibility({
-      visibility: momentsVisibility,
-      isOwner,
-      viewerId,
-      targetUser: target,
-    });
-
-    if (!canSeeMoments) {
+    if (!canSee(viewer, target, 'moments')) {
       return res.status(403).json({ message: 'Momentos privados' });
     }
 
@@ -949,22 +914,10 @@ router.get("/:id/attending", optionalAnyAuth, async (req, res) => {
       .lean();
     if (!user) return res.status(404).json({ message: "Usuario no encontrado" });
 
-    // Privacy gate: si el perfil es privado, solo el dueño puede ver asistencias.
-    const viewerMongoId = await resolveViewerId(req); // _id de Mongo también con token de Firebase
-    const viewerUid = req.firebaseUser && req.firebaseUser.uid ? String(req.firebaseUser.uid) : "";
-    const targetMongoId = String(user._id);
-    const targetUid = user.firebaseUid ? String(user.firebaseUid) : "";
-    const isOwner = (viewerMongoId && viewerMongoId === targetMongoId) || (viewerUid && targetUid && viewerUid === targetUid);
-
-    const attendancesVisibility = visibilityFor(user, "attendancesVisibility", user.isPrivate ? "followers" : "public");
-    const canSeeAttendances = canViewByVisibility({
-      visibility: attendancesVisibility,
-      isOwner,
-      viewerId: viewerMongoId,
-      targetUser: user,
-    });
-
-    if (!canSeeAttendances) {
+    // Sin sesión: 401. Con sesión: canSee(viewer, user, 'attendances') o 403.
+    const viewer = await resolveViewer(req);
+    if (!viewer) return res.status(401).json({ message: "Usuario no autenticado" });
+    if (!canSee(viewer, user, "attendances")) {
       return res.status(403).json({ message: "Asistencias privadas" });
     }
 
@@ -1005,11 +958,10 @@ router.get("/:id", optionalAnyAuth, async (req, res) => {
 
     if (!user) return res.status(404).json({ message: "Usuario no encontrado" });
 
-    const viewerMongoId = await resolveViewerId(req); // _id de Mongo también con token de Firebase
-    const viewerUid = req.firebaseUser && req.firebaseUser.uid ? String(req.firebaseUser.uid) : "";
-    const targetMongoId = String(user._id);
-    const targetUid = user.firebaseUid ? String(user.firebaseUid) : "";
-    const isOwner = (viewerMongoId && viewerMongoId === targetMongoId) || (viewerUid && targetUid && viewerUid === targetUid);
+    // Quien consulta (null sin sesión): los datos básicos se devuelven igual;
+    // el contenido (asistencias, momentos) según canSee (utils/privacy.js).
+    const viewer = await resolveViewer(req);
+    const isOwner = isSameUser(viewer, user);
 
     // Followers/Following: soporta dos esquemas comunes
     // - arrays: user.followers / user.following
@@ -1022,15 +974,19 @@ router.get("/:id", optionalAnyAuth, async (req, res) => {
       ? user.following.length
       : Number(user.followingCount || 0);
 
-    const attendancesVisibility = visibilityFor(user, "attendancesVisibility", user.isPrivate ? "followers" : "public");
-    const momentsVisibility = visibilityFor(user, "momentsVisibility", user.isPrivate ? "followers" : "public");
-    const locationVisibility = visibilityFor(user, "locationVisibility", "private");
-    const canSeeAttendances = canViewByVisibility({
-      visibility: attendancesVisibility,
-      isOwner,
-      viewerId: viewerMongoId,
-      targetUser: user,
-    });
+    const attendancesVisibility = visibilityOf(user, "attendancesVisibility");
+    const momentsVisibility = visibilityOf(user, "momentsVisibility");
+    const locationVisibility = visibilityOf(user, "locationVisibility");
+    // canViewContent: false -> la app enseña el aviso de "Perfil privado"
+    const canViewContent = canSee(viewer, user, "profile");
+    const canSeeAttendances = canSee(viewer, user, "attendances");
+    const canSeeMoments = canSee(viewer, user, "moments");
+    // "Dónde sales" (locationVisibility): solo el ajuste; no hay datos de ubicación.
+    // Mismas reglas que el resto (perfil privado: solo seguidores aceptados).
+    const canSeeLocation = isOwner || (canViewContent && (
+      locationVisibility === "public" ||
+      (locationVisibility === "followers" && isAcceptedFollower(viewer, user))
+    ));
 
     // Attendances: contamos eventos donde el usuario aparece en `attendees`
     let attendancesCount = 0;
@@ -1056,24 +1012,15 @@ router.get("/:id", optionalAnyAuth, async (req, res) => {
       followingCount,
       attendancesCount,
       isPrivate: !!user.isPrivate,
+      canViewContent,
       privacySettings: {
         attendancesVisibility,
         momentsVisibility,
         locationVisibility,
       },
       canSeeAttendances,
-      canSeeMoments: canViewByVisibility({
-        visibility: momentsVisibility,
-        isOwner,
-        viewerId: viewerMongoId,
-        targetUser: user,
-      }),
-      canSeeLocation: canViewByVisibility({
-        visibility: locationVisibility,
-        isOwner,
-        viewerId: viewerMongoId,
-        targetUser: user,
-      }),
+      canSeeMoments,
+      canSeeLocation,
     });
   } catch (err) {
     console.error("[GET /users/:id]", err);
