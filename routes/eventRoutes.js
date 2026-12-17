@@ -4680,7 +4680,6 @@ router.post("/:id/attend", anyAuth, ensureUserId, requireOnboardingToAttend, asy
       try {
         const decoded = await admin.auth().verifyIdToken(firebaseToken);
         const uid = decoded.uid;
-        const phone = decoded.phone_number || decoded.phoneNumber || null;
 
         const db = admin.firestore();
         const docId = `${uid}_${eventId}`;
@@ -4690,7 +4689,9 @@ router.post("/:id/attend", anyAuth, ensureUserId, requireOnboardingToAttend, asy
           await docRef.set(
             {
               userId: uid,
-              userPhone: phone || null,
+              // Sin teléfono: antes se guardaba userPhone. Con merge, se borra
+              // también de los documentos antiguos al volver a escribirlos.
+              userPhone: admin.firestore.FieldValue.delete(),
               eventId,
               eventTitle: event.title || "",
               eventDate: event.date ? new Date(event.date) : null,
