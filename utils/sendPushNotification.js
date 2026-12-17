@@ -58,16 +58,24 @@ async function sendPushNotificationToUser(userId, notification) {
       return { ok: true, sent: 0, reason: 'no_tokens' };
     }
 
+    const title = notification.title || 'NightVibe';
+    const body = notification.body || '';
     const message = {
       tokens: uniqueTokens,
-      notification: {
-        title: notification.title || 'NightVibe',
-        body: notification.body || '',
-      },
+      notification: { title, body },
       data: notificationDataPayload(notification),
       apns: {
+        // Entrega inmediata y visible en iOS. Sin estas cabeceras la prioridad la
+        // decide FCM/APNs; con 'apns-priority: 5' (o un push "de fondo") iOS
+        // agrupa y retrasa la entrega minutos para ahorrar batería.
+        // Nunca content-available: eso lo convierte en un push silencioso.
+        headers: {
+          'apns-priority': '10',
+          'apns-push-type': 'alert',
+        },
         payload: {
           aps: {
+            alert: { title, body },
             sound: 'default',
             badge: 1,
           },
