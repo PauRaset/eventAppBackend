@@ -216,277 +216,138 @@ const resolveUserByKey = async (key) => {
 };
 
 // ———————————————————————————————————————————————————————————————————————
-// Toggle follow (atomic, idempotent, robust a llamadas repetidas)
+// Seguir / solicitar / dejar de seguir / cancelar solicitud
+// Siempre con la relación COMPLETA (utils/followState): una relación a medias
+// (solo un lado) cuenta como "no le sigo". Antes bastaba con estar en
+// target.followers: quien la app veía como "Seguir" pulsaba y DEJABA de seguir.
+// Los endpoints explícitos son idempotentes (dos toques seguidos no deshacen
+// nada) y todas las respuestas llevan el estado FINAL:
+//   { ok, action, isFollowing, requestPending, followersCount, followingCount,
+//     isPrivate, target: { id, followers, following } }   (target: compat)
 // ———————————————————————————————————————————————————————————————————————
-exports.toggleFollow = async (req, res) => {
+
+/** Quién pide y a quién. -> { me, target } | { error: [status, body] } */
+const resolvePair = async (req, rawTargetId) => {
+  const meId = pickUserId(req);
+  if (!meId) return { error: [401, { message: 'Falta token de autenticación' }] };
+  if (!rawTargetId) return { error: [400, { message: 'targetId requerido o inválido' }] };
+  const me = await resolveUserByKey(meId);
+  if (!me) return { error: [401, { message: 'No autorizado' }] };
+  const target = await resolveUserByKey(String(rawTargetId));
+  if (!target) return { error: [404, { message: 'Usuario objetivo no encontrado' }] };
+  if (String(me._id) === String(target._id)) {
+    return { error: [400, { message: 'No puedes seguirte a ti mismo' }] };
+  }
+  return { me, target };
+};
+
+const addRequestEdges = (me, target) =>
+  Promise.all([
+    User.updateOne({ _id: oid(me._id) }, { $addToSet: { followRequestsSent: oid(target._id) } }),
+    User.updateOne({ _id: oid(target._id) }, { $addToSet: { followRequestsReceived: oid(me._id) } }),
+  ]);
+
+// Condición en el filtro: con timestamps, un $pull sin nada que quitar también
+// "modifica" (updatedAt) y no se sabría si había solicitud.
+const pullRequestEdges = (requesterId, targetId) =>
+  Promise.all([
+    User.updateOne(
+      { _id: oid(requesterId), followRequestsSent: oid(targetId) },
+      { $pull: { followRequestsSent: oid(targetId) } }
+    ),
+    User.updateOne(
+      { _id: oid(targetId), followRequestsReceived: oid(requesterId) },
+      { $pull: { followRequestsReceived: oid(requesterId) } }
+    ),
+  ]);
+
+/**
+ * Seguir (perfil público: completa el lado que falte) o solicitar (privado).
+ * Idempotente: si ya le sigue o ya lo ha solicitado, no cambia nada ni notifica otra vez.
+ */
+const followOrRequest = async (me, target) => {
+  const st = await followState(me._id, target._id);
+  if (st.isFollowing) return 'already_following';
+
+  if (st.isPrivate) {
+    // Solicitud (si estaba a medias, se completan sus dos lados sin notificar otra vez)
+    await addRequestEdges(me, target);
+    if (st.rawRequestPending) return 'request_already_sent';
+    await createFollowNotification({ actor: me, target, isRequest: true });
+    return 'request_sent';
+  }
+
+  // Perfil público: seguir. addFollowEdge solo añade (y cuenta) el lado que falta
+  // y quita una solicitud colgada si la había.
+  const { added } = await addFollowEdge(me._id, target._id);
+  await syncFollowedUsersPromotionCounter(me._id);
+  if (st.rawRequestPending) await clearFollowRequestNotification({ actorId: me._id, targetId: target._id });
+  if (added) await createFollowNotification({ actor: me, target, isRequest: false });
+  return 'followed';
+};
+
+/** Dejar de seguir (quita los dos lados y cualquier solicitud). Idempotente. */
+const unfollow = async (me, target) => {
+  const st = await followState(me._id, target._id);
+  const { removed } = await removeFollowEdge(me._id, target._id);
+  await clearFollowRequestNotification({ actorId: me._id, targetId: target._id });
+  await syncFollowedUsersPromotionCounter(me._id);
+  if (removed) return 'unfollowed';
+  return st.rawRequestPending ? 'request_cancelled' : 'not_following';
+};
+
+/** Cancelar mi solicitud pendiente (no toca un seguimiento existente). Idempotente. */
+const cancelRequest = async (me, target) => {
+  const [a, b] = await pullRequestEdges(me._id, target._id);
+  await clearFollowRequestNotification({ actorId: me._id, targetId: target._id });
+  return wasModified(a) || wasModified(b) ? 'request_cancelled' : 'no_request';
+};
+
+/** Responde con el estado final leído de la BD (lo que la app debe pintar). */
+const sendFollowState = async (res, action, me, target) => {
+  const st = await followState(me._id, target._id);
+  return res.json({
+    ok: true,
+    action,
+    isFollowing: st.isFollowing,
+    requestPending: st.requestPending,
+    followersCount: st.followersCount,
+    followingCount: st.followingCount,
+    isPrivate: st.isPrivate,
+    target: { id: target._id, followers: st.followersCount, following: st.followingCount },
+  });
+};
+
+const followAction = (name, pickTargetId, run) => async (req, res) => {
   try {
-    const meId = pickUserId(req);
-    const targetId = req.body?.targetId;
-
-    console.log('[toggleFollow] meId=', meId, 'targetId=', targetId);
-
-    if (!meId) return res.status(401).json({ message: 'Falta token de autenticación' });
-    if (!targetId) return res.status(400).json({ message: 'targetId requerido o inválido' });
-
-    if (String(meId) === String(targetId)) {
-      return res.status(400).json({ message: 'No puedes seguirte a ti mismo' });
-    }
-
-    // Resolve me and target safely
-    const me = isObjectId(meId) ? await resolveUserByKey(meId) : await resolveUserByKey(meId);
-    let target;
-    if (isObjectId(targetId)) {
-      target = await resolveUserByKey(targetId);
-    } else {
-      target = await User.findOne({ firebaseUid: targetId });
-    }
-
-    if (!me) return res.status(401).json({ message: 'No autorizado' });
-    if (!target) return res.status(404).json({ message: 'Usuario objetivo no encontrado' });
-
-    // ¿ya lo sigo?
-    const already = !!target.followers?.some((f) => String(f) === String(me._id));
-    const requestPending = hasPendingFollowRequest(me, target);
-    const targetIsPrivate = isPrivateProfile(target);
-
-    // Si ya lo sigo, toggle = unfollow.
-    if (already) {
-      await removeFollowEdge(me._id, target._id);
-
-      await syncFollowedUsersPromotionCounter(me._id);
-
-      const t2 = await User.findById(target._id).select('_id followersCount followingCount followers followRequestsReceived');
-
-      return res.json({
-        ok: true,
-        isFollowing: false,
-        requestPending: false,
-        isPrivate: targetIsPrivate,
-        action: 'unfollowed',
-        target: {
-          id: t2._id,
-          followers: t2.followersCount ?? (t2.followers?.length ?? 0),
-          following: t2.followingCount ?? 0,
-        },
-      });
-    }
-
-    // Si el perfil es privado, toggle = crear/cancelar solicitud.
-    if (targetIsPrivate) {
-      if (requestPending) {
-        await Promise.all([
-          User.updateOne({ _id: oid(me._id) }, { $pull: { followRequestsSent: oid(target._id) } }),
-          User.updateOne({ _id: oid(target._id) }, { $pull: { followRequestsReceived: oid(me._id) } }),
-        ]);
-
-        await clearFollowRequestNotification({ actorId: me._id, targetId: target._id });
-
-        const t2 = await User.findById(target._id).select('_id followersCount followingCount followers followRequestsReceived');
-
-        return res.json({
-          ok: true,
-          isFollowing: false,
-          requestPending: false,
-          isPrivate: true,
-          action: 'request_cancelled',
-          target: {
-            id: t2._id,
-            followers: t2.followersCount ?? (t2.followers?.length ?? 0),
-            following: t2.followingCount ?? 0,
-          },
-        });
-      }
-
-      await Promise.all([
-        User.updateOne({ _id: oid(me._id) }, { $addToSet: { followRequestsSent: oid(target._id) } }),
-        User.updateOne({ _id: oid(target._id) }, { $addToSet: { followRequestsReceived: oid(me._id) } }),
-      ]);
-
-      await createFollowNotification({ actor: me, target, isRequest: true });
-
-      const t2 = await User.findById(target._id).select('_id followersCount followingCount followers followRequestsReceived');
-
-      return res.json({
-        ok: true,
-        isFollowing: false,
-        requestPending: true,
-        isPrivate: true,
-        action: 'request_sent',
-        target: {
-          id: t2._id,
-          followers: t2.followersCount ?? (t2.followers?.length ?? 0),
-          following: t2.followingCount ?? 0,
-        },
-      });
-    }
-
-    // Perfil público: follow directo.
-    await addFollowEdge(me._id, target._id);
-
-    await Promise.all([
-      syncFollowedUsersPromotionCounter(me._id),
-      createFollowNotification({ actor: me, target, isRequest: false }),
-    ]);
-
-    // Leer contadores consistentes tras la operación
-    const t2 = await User.findById(target._id).select('_id followersCount followingCount followers');
-
-    return res.json({
-      ok: true,
-      isFollowing: true,
-      requestPending: false,
-      isPrivate: false,
-      action: 'followed',
-      target: {
-        id: t2._id,
-        followers: t2.followersCount ?? (t2.followers?.length ?? 0),
-        following: t2.followingCount ?? 0,
-      },
-    });
+    const p = await resolvePair(req, pickTargetId(req));
+    if (p.error) return res.status(p.error[0]).json(p.error[1]);
+    const action = await run(p.me, p.target);
+    return sendFollowState(res, action, p.me, p.target);
   } catch (err) {
-    console.error('[toggleFollow] err', err);
+    console.error(`[${name}] err`, err);
     return res.status(500).json({ message: 'Error en servidor' });
   }
 };
 
-// ———————————————————————————————————————————————————————————————————————
-// Follow explícito (legacy)
-// ———————————————————————————————————————————————————————————————————————
-exports.followUser = async (req, res) => {
-  try {
-    const meId = pickUserId(req);
-    const targetId = req.params.id;
+// POST /follow/toggle {targetId} y /follow/toggle/:id — se mantiene por compatibilidad.
+// Le sigo (relación completa) -> dejar de seguir; solicitud pendiente en un
+// privado -> cancelarla; si no (también a medias) -> seguir o solicitar.
+exports.toggleFollow = followAction('toggleFollow', (req) => req.body?.targetId, async (me, target) => {
+  const st = await followState(me._id, target._id);
+  if (st.isFollowing) return unfollow(me, target);
+  if (st.isPrivate && st.rawRequestPending) return cancelRequest(me, target);
+  return followOrRequest(me, target);
+});
 
-    if (!meId) return res.status(401).json({ message: 'Falta token de autenticación' });
-    if (!targetId) return res.status(400).json({ message: 'targetId inválido' });
-    if (String(meId) === String(targetId)) return res.status(400).json({ message: 'No puedes seguirte a ti mismo' });
+// POST /users/:id/follow — seguir o solicitar (idempotente)
+exports.followUser = followAction('followUser', (req) => req.params.id, followOrRequest);
 
-    // Resolve me and target safely
-    const me = isObjectId(meId) ? await resolveUserByKey(meId) : await resolveUserByKey(meId);
-    let target;
-    if (isObjectId(targetId)) {
-      target = await resolveUserByKey(targetId);
-    } else {
-      target = await User.findOne({ firebaseUid: targetId });
-    }
+// DELETE /users/:id/follow — dejar de seguir (idempotente)
+exports.unfollowUser = followAction('unfollowUser', (req) => req.params.id, unfollow);
 
-    if (!me) return res.status(401).json({ message: 'No autorizado' });
-    if (!target) return res.status(404).json({ message: 'Usuario objetivo no encontrado' });
-
-    // Idempotente (si ya sigue, no duplica)
-    const already = !!target.followers?.some((f) => String(f) === String(me._id));
-    const targetIsPrivate = isPrivateProfile(target);
-
-    if (already) {
-      const t2 = await User.findById(target._id).select('_id followersCount followingCount followers');
-      return res.json({
-        ok: true,
-        isFollowing: true,
-        requestPending: false,
-        isPrivate: targetIsPrivate,
-        action: 'already_following',
-        target: {
-          id: t2._id,
-          followers: t2.followersCount ?? (t2.followers?.length ?? 0),
-          following: t2.followingCount ?? 0,
-        },
-      });
-    }
-
-    if (targetIsPrivate) {
-      await Promise.all([
-        User.updateOne({ _id: oid(me._id) }, { $addToSet: { followRequestsSent: oid(target._id) } }),
-        User.updateOne({ _id: oid(target._id) }, { $addToSet: { followRequestsReceived: oid(me._id) } }),
-      ]);
-
-      await createFollowNotification({ actor: me, target, isRequest: true });
-
-      const t2 = await User.findById(target._id).select('_id followersCount followingCount followers');
-      return res.json({
-        ok: true,
-        isFollowing: false,
-        requestPending: true,
-        isPrivate: true,
-        action: 'request_sent',
-        target: {
-          id: t2._id,
-          followers: t2.followersCount ?? (t2.followers?.length ?? 0),
-          following: t2.followingCount ?? 0,
-        },
-      });
-    }
-
-    await addFollowEdge(me._id, target._id);
-
-    await Promise.all([
-      syncFollowedUsersPromotionCounter(me._id),
-      createFollowNotification({ actor: me, target, isRequest: false }),
-    ]);
-
-    const t2 = await User.findById(target._id).select('_id followersCount followingCount followers');
-    return res.json({
-      ok: true,
-      isFollowing: true,
-      requestPending: false,
-      isPrivate: false,
-      action: 'followed',
-      target: {
-        id: t2._id,
-        followers: t2.followersCount ?? (t2.followers?.length ?? 0),
-        following: t2.followingCount ?? 0,
-      },
-    });
-  } catch (err) {
-    console.error('[followUser] err', err);
-    return res.status(500).json({ message: 'Error en servidor' });
-  }
-};
-
-// ———————————————————————————————————————————————————————————————————————
-// Unfollow explícito (legacy)
-// ———————————————————————————————————————————————————————————————————————
-exports.unfollowUser = async (req, res) => {
-  try {
-    const meId = pickUserId(req);
-    const targetId = req.params.id;
-
-    if (!meId) return res.status(401).json({ message: 'Falta token de autenticación' });
-    if (!targetId) return res.status(400).json({ message: 'targetId inválido' });
-    if (String(meId) === String(targetId)) return res.status(400).json({ message: 'No puedes dejar de seguirte' });
-
-    // Resolve me and target safely
-    const me = isObjectId(meId) ? await resolveUserByKey(meId) : await resolveUserByKey(meId);
-    let target;
-    if (isObjectId(targetId)) {
-      target = await resolveUserByKey(targetId);
-    } else {
-      target = await User.findOne({ firebaseUid: targetId });
-    }
-
-    if (!me) return res.status(401).json({ message: 'No autorizado' });
-    if (!target) return res.status(404).json({ message: 'Usuario objetivo no encontrado' });
-
-    await removeFollowEdge(me._id, target._id);
-
-    await clearFollowRequestNotification({ actorId: me._id, targetId: target._id });
-
-    await syncFollowedUsersPromotionCounter(me._id);
-
-    const t2 = await User.findById(target._id).select('_id followersCount followingCount followers');
-    return res.json({
-      ok: true,
-      isFollowing: false,
-      target: {
-        id: t2._id,
-        followers: t2.followersCount ?? (t2.followers?.length ?? 0),
-        following: t2.followingCount ?? 0,
-      },
-    });
-  } catch (err) {
-    console.error('[unfollowUser] err', err);
-    return res.status(500).json({ message: 'Error en servidor' });
-  }
-};
+// DELETE /users/:id/follow-request — cancelar mi solicitud (idempotente)
+exports.cancelFollowRequest = followAction('cancelFollowRequest', (req) => req.params.id, cancelRequest);
 
 // ———————————————————————————————————————————————————————————————————————
 // Listas
