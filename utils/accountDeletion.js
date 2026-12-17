@@ -24,8 +24,6 @@
 //  10. DeletedAccount.deletedAt.
 //  11. Firebase Auth: revocar sesiones y borrar el usuario.
 // Si el User ya no existe pero hay DeletedAccount (fallo en 8-11), se repiten 8, 10 y 11.
-const fs = require('fs');
-const path = require('path');
 const mongoose = require('mongoose');
 
 const User = require('../models/User');
@@ -35,6 +33,7 @@ const Ticket = require('../models/Ticket');
 const Notification = require('../models/Notification');
 const DeletedAccount = require('../models/DeletedAccount');
 const { uidHash, buyerRef } = require('./accountHash');
+const { localUploadPath, unlinkPhotoFiles } = require('./photoQuarantine');
 
 const optionalModel = (name) => {
   try {
@@ -44,7 +43,6 @@ const optionalModel = (name) => {
   }
 };
 
-const UPLOADS_DIR = path.join(__dirname, '..', 'uploads');
 // Sin endAt, un evento dura 12 h (como /reserve, las listas y el check-in)
 const EVENT_DEFAULT_DURATION_MS = 12 * 60 * 60 * 1000;
 
@@ -161,38 +159,18 @@ async function stepSocial(user) {
   for (const u of followedMe) await syncFollowedUsersPromotionCounter(u._id);
 }
 
-/** Ruta local dentro de /uploads de una foto, o null (URL externa / fuera de uploads). */
-function localUploadPath(raw) {
-  if (!raw || typeof raw !== 'string') return null;
-  let rel = raw.trim();
-  const i = rel.indexOf('/uploads/');
-  if (/^https?:\/\//i.test(rel)) {
-    if (i === -1) return null;
-    rel = rel.slice(i + 1);
-  }
-  rel = rel.replace(/^\/+/, '');
-  if (!rel.startsWith('uploads/')) return null;
-  const abs = path.resolve(path.join(__dirname, '..', rel));
-  return abs.startsWith(UPLOADS_DIR + path.sep) ? abs : null; // nunca fuera de /uploads
-}
-
 async function stepEvents(user) {
   const me = oid(user._id);
   await Event.updateMany({ attendees: me }, { $pull: { attendees: me } });
 
-  // Sus fotos: primero el archivo, después la entrada (si falla a medias, el
-  // reintento aún encuentra la entrada y vuelve a intentar el archivo)
+  // Sus fotos: primero el archivo (en uploads/ o, si estaba ocultada, en
+  // uploads_quarantine/), después la entrada (si falla a medias, el reintento
+  // aún encuentra la entrada y vuelve a intentar el archivo)
   const withPhotos = await Event.find({ 'photos.by': me }).select('_id photos.by photos.url').lean();
   for (const ev of withPhotos) {
     for (const p of ev.photos || []) {
       if (!p || String(p.by) !== String(me)) continue;
-      const abs = localUploadPath(p.url);
-      if (!abs) continue;
-      try {
-        await fs.promises.unlink(abs);
-      } catch (e) {
-        if (e && e.code !== 'ENOENT') throw e;
-      }
+      await unlinkPhotoFiles(p.url);
     }
   }
   if (withPhotos.length) {

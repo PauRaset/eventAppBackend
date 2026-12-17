@@ -19,6 +19,7 @@ const Event = require('../models/Event');
 const Notification = require('../models/Notification');
 const { anyAuth, ensureUserId } = require('./userRoutes');
 const { requireNvAdmin, logNvAdminChange } = require('../middlewares/nvAdmin');
+const { quarantinePhotoFile } = require('../utils/photoQuarantine');
 
 const HEX24 = /^[a-fA-F0-9]{24}$/;
 const DETAILS_MAX = 1000;
@@ -152,6 +153,8 @@ function reportView(r) {
     action: r.action || null,
     createdAt: r.createdAt,
     resolvedAt: r.resolvedAt || null,
+    // Foto (también si ya está ocultada): el archivo solo lo sirve la administración
+    ...(r.targetType === 'photo' ? { photoFileUrl: `/api/admin/photos/${encodeURIComponent(r.targetId)}/file` } : {}),
   };
 }
 
@@ -179,15 +182,33 @@ adminRouter.get('/', async (req, res) => {
   }
 });
 
-/** Oculta la foto para todos (archivo conservado) y borra sus notificaciones. */
+/**
+ * Oculta la foto para todos y borra sus notificaciones. El archivo se mueve a
+ * uploads_quarantine/ (no servida: la URL /uploads/... da 404); se conserva
+ * para la administración y por si se des-oculta. Idempotente: repetirlo vuelve
+ * a intentar mover el archivo si la otra vez falló.
+ * -> { photoHidden, file: 'moved'|'already'|'missing'|'external'|'error' }
+ */
 async function hidePhoto(photoId) {
   const now = new Date();
+  // Primero se oculta (deja de salir en la API aunque falle lo del archivo)
   const r = await Event.updateOne(
     { photos: { $elemMatch: { photoId, hiddenAt: null } } },
     { $set: { 'photos.$.hiddenAt': now, 'photos.$.hiddenReason': 'report' } }
   );
   await Notification.deleteMany({ photoId });
-  return Number(r?.nModified ?? r?.modifiedCount ?? 0) > 0;
+  let file = 'missing';
+  const ev = await Event.findOne({ 'photos.photoId': photoId }).select('photos.photoId photos.url').lean();
+  const p = ev && (ev.photos || []).find((x) => x && x.photoId === photoId);
+  if (p) {
+    try {
+      file = await quarantinePhotoFile(p.url);
+    } catch (e) {
+      file = 'error';
+      console.warn('[reports] no se pudo mover la foto a cuarentena:', e?.message || e);
+    }
+  }
+  return { photoHidden: Number(r?.nModified ?? r?.modifiedCount ?? 0) > 0, file };
 }
 
 /**
@@ -229,7 +250,8 @@ adminRouter.post('/:id/resolve', async (req, res) => {
     let effect = null;
     if (action === 'hide_photo') {
       if (report.targetType !== 'photo') return res.status(400).json({ error: 'not_a_photo' });
-      effect = { photoHidden: await hidePhoto(report.targetId) };
+      const h = await hidePhoto(report.targetId);
+      effect = { photoHidden: h.photoHidden, photoFile: h.file };
     } else if (action === 'suspend_user') {
       // Denuncia de un usuario, o de una foto: se suspende a su autor
       let userId = report.targetType === 'user' ? report.targetId : null;

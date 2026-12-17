@@ -1269,6 +1269,7 @@ app.use("/api/public", publicPromoterRoutes); // página pública del promotor (
 app.use("/api/admin/fees", adminFeeRoutes); // 404 si NV_ADMIN_TOKEN no está definida
 app.use("/api/reports", require("./routes/reportRoutes")); // denuncias
 app.use("/api/admin/reports", require("./routes/reportRoutes").adminRouter); // revisión (x-nv-admin-token)
+app.use("/api/admin", require("./routes/adminModerationRoutes")); // unsuspend, unhide y archivo de foto (x-nv-admin-token, por ruta)
 app.use("/api/social", socialRoutes);
 app.use("/api/config", configRoutes);
 

@@ -4360,6 +4360,10 @@ router.delete("/:id/photos/:pid?", anyAuth, ensureUserId, async (req, res) => {
       if (abs.startsWith(uploadsRoot) && fs.existsSync(abs)) {
         fs.unlinkSync(abs);
       }
+      // Foto ocultada por moderación: su archivo está en uploads_quarantine/
+      if (removedEntry && removedEntry.hiddenAt) {
+        await require("../utils/photoQuarantine").unlinkPhotoFiles(relPath);
+      }
     } catch (e) {
       console.warn("[DELETE photo] no se pudo eliminar archivo físico:", e?.message || e);
     }
