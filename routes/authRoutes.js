@@ -6,7 +6,7 @@ const router = express.Router();
 const User = require("../models/User");
 const Event = require("../models/Event"); // <- para /me/attending
 const { accessInfo } = require("../utils/accessType");
-const { parseBooleanInput, resolveViewer, canSee, isBlocked } = require("../utils/privacy"); // isPrivate en /update; canViewContent en /:userId
+const { parseBooleanInput, resolveViewer, canSee, isBlocked, withoutAttendees } = require("../utils/privacy"); // isPrivate en /update; canViewContent en /:userId
 const { cleanBio } = require("../utils/bio"); // bio: máx. 150, sin HTML
 const { blockedIdSet } = require("../utils/blocks"); // búsqueda: sin bloqueados
 const { followState } = require("../utils/followState"); // isFollowing/requestPending/followsMe en /:userId
@@ -493,7 +493,11 @@ router.get("/me/attending", anyAuth, ensureUserId, async (req, res) => {
       .lean();
 
     const formatted = events.map((ev) => ({
-      ...ev,
+      // Sin el array attendees (privacidad, fase B): número de asistentes y,
+      // como son eventos a los que voy, iAttend siempre true
+      ...withoutAttendees(ev),
+      attendeesCount: Array.isArray(ev.attendees) ? ev.attendees.length : 0,
+      iAttend: true,
       createdBy: sanitizePublicUser(ev.createdBy), // username público, sin teléfono
       ...accessInfo(ev), // accessType + requiresTicket: qué botón mostrar sin pedir el detalle
       ...ageInfo(ev), // minAge (sin el campo = 18)
@@ -530,7 +534,11 @@ router.get("/users/me/attending", anyAuth, ensureUserId, async (req, res) => {
       .lean();
 
     const formatted = events.map((ev) => ({
-      ...ev,
+      // Sin el array attendees (privacidad, fase B): número de asistentes y,
+      // como son eventos a los que voy, iAttend siempre true
+      ...withoutAttendees(ev),
+      attendeesCount: Array.isArray(ev.attendees) ? ev.attendees.length : 0,
+      iAttend: true,
       createdBy: sanitizePublicUser(ev.createdBy), // username público, sin teléfono
       ...accessInfo(ev), // accessType + requiresTicket: qué botón mostrar sin pedir el detalle
       ...ageInfo(ev), // minAge (sin el campo = 18)
