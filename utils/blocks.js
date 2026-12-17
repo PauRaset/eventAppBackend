@@ -1,0 +1,73 @@
+// utils/blocks.js
+// Bloqueos entre usuarios (User.blockedUsers = [{ user, at }] de quien bloquea).
+// Las dos direcciones cuentan: si A bloquea a B, ninguno ve al otro.
+//   blockedIdSet(userId): ids bloqueados por él + ids que le han bloqueado
+//   blockUser / unblockUser: idempotentes
+const mongoose = require('mongoose');
+const User = require('../models/User');
+const Notification = require('../models/Notification');
+
+const oid = (v) => new mongoose.Types.ObjectId(String(v));
+const modified = (r) => Number(r?.nModified ?? r?.modifiedCount ?? 0) > 0;
+
+/** Set de ids (string) con bloqueo en cualquier dirección respecto a userId. */
+async function blockedIdSet(userId) {
+  const out = new Set();
+  if (!userId || !mongoose.isValidObjectId(String(userId))) return out;
+  const [me, by] = await Promise.all([
+    User.findById(userId).select('blockedUsers').lean(),
+    User.find({ 'blockedUsers.user': oid(userId) }).select('_id').lean(),
+  ]);
+  for (const b of (me && me.blockedUsers) || []) if (b && b.user) out.add(String(b.user));
+  for (const u of by) out.add(String(u._id));
+  return out;
+}
+
+/** ¿Bloqueo entre a y b en cualquier dirección? (una consulta) */
+async function isBlockedPair(a, b) {
+  if (!a || !b || String(a) === String(b)) return false;
+  return !!(await User.exists({
+    $or: [
+      { _id: oid(a), 'blockedUsers.user': oid(b) },
+      { _id: oid(b), 'blockedUsers.user': oid(a) },
+    ],
+  }));
+}
+
+/**
+ * meId bloquea a targetId: lo apunta (una vez), quita el seguimiento y las
+ * solicitudes en los DOS sentidos (contadores correctos) y borra las
+ * notificaciones entre ellos. -> { added }
+ */
+async function blockUser(meId, targetId) {
+  const { removeFollowEdge, syncFollowedUsersPromotionCounter } = require('../controllers/socialController');
+  const r = await User.updateOne(
+    { _id: oid(meId), 'blockedUsers.user': { $ne: oid(targetId) } },
+    { $push: { blockedUsers: { user: oid(targetId), at: new Date() } } }
+  );
+  // Seguimiento y solicitudes, en los dos sentidos (removeFollowEdge quita
+  // también las solicitudes y ajusta los contadores solo si había algo)
+  await removeFollowEdge(meId, targetId);
+  await removeFollowEdge(targetId, meId);
+  await Promise.all([
+    syncFollowedUsersPromotionCounter(meId),
+    syncFollowedUsersPromotionCounter(targetId),
+    Notification.deleteMany({
+      $or: [
+        { user: oid(meId), actor: oid(targetId) },
+        { user: oid(targetId), actor: oid(meId) },
+      ],
+    }),
+  ]);
+  return { added: modified(r) };
+}
+
+async function unblockUser(meId, targetId) {
+  const r = await User.updateOne(
+    { _id: oid(meId), 'blockedUsers.user': oid(targetId) },
+    { $pull: { blockedUsers: { user: oid(targetId) } } }
+  );
+  return { removed: modified(r) };
+}
+
+module.exports = { blockedIdSet, isBlockedPair, blockUser, unblockUser };

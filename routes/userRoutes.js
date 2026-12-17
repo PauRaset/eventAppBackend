@@ -694,6 +694,17 @@ function isSameUser(viewer, target) {
   return !!(viewer && target && String(viewer._id) === String(target._id));
 }
 
+/**
+ * Para quien consulta, este perfil «no existe» (404 como uno inexistente):
+ * hay un bloqueo entre los dos (cualquier dirección) o la cuenta está
+ * suspendida por moderación. El propio usuario siempre se ve.
+ */
+function hiddenProfile(viewer, target) {
+  if (!target || isSameUser(viewer, target)) return false;
+  if (target.suspendedAt) return true;
+  return !!viewer && isBlocked(viewer, target);
+}
+
 function rawPhotoValue(photo) {
   if (!photo) return '';
   return (
@@ -731,6 +742,7 @@ router.get('/:id/moments', optionalAnyAuth, async (req, res) => {
     // Sin sesión: 401. Con sesión: canSee(viewer, target, 'moments') o 403.
     const viewer = await resolveViewer(req);
     if (!viewer) return res.status(401).json({ message: 'Usuario no autenticado' });
+    if (hiddenProfile(viewer, target)) return res.status(404).json({ message: 'Usuario no encontrado' });
     const targetId = String(target._id);
     const isOwner = isSameUser(viewer, target);
 
@@ -938,13 +950,14 @@ router.get('/:id/club-moments', optionalAnyAuth, async (req, res) => {
 router.get("/:id/attending", optionalAnyAuth, async (req, res) => {
   try {
     const user = await User.findOne(userKeyFilter(req.params.id))
-      .select("_id firebaseUid isPrivate followers privacySettings attendancesVisibility")
+      .select("_id firebaseUid isPrivate followers privacySettings attendancesVisibility suspendedAt")
       .lean();
     if (!user) return res.status(404).json({ message: "Usuario no encontrado" });
 
     // Sin sesión: 401. Con sesión: canSee(viewer, user, 'attendances') o 403.
     const viewer = await resolveViewer(req);
     if (!viewer) return res.status(401).json({ message: "Usuario no autenticado" });
+    if (hiddenProfile(viewer, user)) return res.status(404).json({ message: "Usuario no encontrado" });
     if (!canSee(viewer, user, "attendances")) {
       return res.status(403).json({ message: "Asistencias privadas" });
     }
@@ -989,6 +1002,8 @@ router.get("/:id", optionalAnyAuth, async (req, res) => {
     // Quien consulta (null sin sesión): los datos básicos se devuelven igual;
     // el contenido (asistencias, momentos) según canSee (utils/privacy.js).
     const viewer = await resolveViewer(req);
+    // Bloqueo (cualquier dirección) o cuenta suspendida: como si no existiera
+    if (hiddenProfile(viewer, user)) return res.status(404).json({ message: "Usuario no encontrado" });
     const isOwner = isSameUser(viewer, user);
 
     // Followers/Following: soporta dos esquemas comunes

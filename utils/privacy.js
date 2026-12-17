@@ -50,13 +50,25 @@ function isAcceptedFollower(viewer, target) {
   return hasId(target.followers, vid) && hasId(viewer.following, tid);
 }
 
+/** Ids (string) de User.blockedUsers ([{ user, at }]; admite también ids sueltos). */
+function blockedIdsOf(u) {
+  const list = u && Array.isArray(u.blockedUsers) ? u.blockedUsers : [];
+  return list.map((b) => String(b && b.user != null ? b.user : b)).filter(Boolean);
+}
+
 /**
- * Usuarios bloqueados (parte 2). Punto de enganche: de momento nadie está
- * bloqueado. Cuando exista, true si cualquiera de los dos bloqueó al otro.
+ * ¿Hay un bloqueo entre los dos, en cualquier dirección?
+ *  - viewer bloqueó a target: viewer.blockedUsers
+ *  - target bloqueó a viewer: target.blockedUsers (si viene cargado) o
+ *    viewer.blockedBy (lo rellena resolveViewer: quién ha bloqueado al viewer)
  */
-// eslint-disable-next-line no-unused-vars
 function isBlocked(viewer, target) {
-  return false;
+  const vid = idOf(viewer);
+  const tid = idOf(target);
+  if (!vid || !tid || vid === tid) return false;
+  if (blockedIdsOf(viewer).includes(tid)) return true;
+  if (blockedIdsOf(target).includes(vid)) return true;
+  return Array.isArray(viewer.blockedBy) && viewer.blockedBy.some((x) => String(x) === tid);
 }
 
 /**
@@ -73,6 +85,7 @@ function canSee(viewer, target, kind) {
   if (!viewer || !idOf(viewer)) return false;
   if (idOf(viewer) === idOf(target)) return true; // uno mismo, siempre
   if (isBlocked(viewer, target)) return false;
+  if (target.suspendedAt) return false; // cuenta suspendida por moderación
 
   const follower = isAcceptedFollower(viewer, target);
   // Perfil privado: quien no es seguidor aceptado no ve nada, diga lo que diga la visibilidad
@@ -94,7 +107,7 @@ function canSee(viewer, target, kind) {
        userRoutes, que no rellenan req.user)
    NO crea usuarios: sin cuenta -> null (anónimo).
 ------------------------------------------------------------------- */
-const VIEWER_FIELDS = '_id firebaseUid following role';
+const VIEWER_FIELDS = '_id firebaseUid following role blockedUsers';
 
 function viewerKeys(req) {
   const keys = [];
@@ -120,6 +133,11 @@ async function resolveViewer(req) {
       or.push({ firebaseUid: k });
     }
     viewer = await User.findOne({ $or: or }).select(VIEWER_FIELDS).lean();
+    if (viewer) {
+      // Quién ha bloqueado al viewer (índice blockedUsers.user): para isBlocked
+      const by = await User.find({ 'blockedUsers.user': viewer._id }).select('_id').lean();
+      viewer.blockedBy = by.map((u) => String(u._id));
+    }
   }
   if (req) req.viewer = viewer;
   return viewer;
@@ -216,6 +234,7 @@ module.exports = {
   visibilityOf,
   isAcceptedFollower,
   isBlocked,
+  blockedIdsOf,
   canSee,
   resolveViewer,
   resolveViewerId,

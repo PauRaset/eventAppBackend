@@ -2101,7 +2101,7 @@ router.get("/map", optionalUserId, async (req, res) => {
 ------------------------------------------------------------------- */
 // Lo que lee shapePublicUser (igual que antes) + lo que necesita canSee
 const ATTENDEE_FIELDS =
-  "username displayName profilePicture phoneNumber isPrivate attendancesVisibility privacySettings";
+  "username displayName profilePicture phoneNumber isPrivate attendancesVisibility privacySettings suspendedAt";
 
 async function attendeesHandler(req, res) {
   try {

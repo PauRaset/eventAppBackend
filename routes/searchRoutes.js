@@ -11,7 +11,9 @@ const { eventAvailability } = require("../utils/stock");
 const { publicUsername, sanitizePublicUser, NOT_PHONE_DERIVED_USERNAME } = require("../utils/publicName");
 const { anyAuthWithId, optionalAnyAuth } = require("../middlewares/authMiddleware");
 // Privacidad: attendeesCount/iAttend en los eventos (sin enseñar quién va)
-const { attendanceInfo, resolveViewerId } = require("../utils/privacy");
+const { attendanceInfo, resolveViewerId, resolveViewer } = require("../utils/privacy");
+const { blockedIdSet } = require("../utils/blocks"); // búsqueda de usuarios: sin bloqueados
+const mongoose = require("mongoose");
 
 // 30 búsquedas de usuarios por minuto por usuario autenticado (va DESPUÉS de anyAuthWithId)
 const userSearchLimiter = rateLimit({
@@ -53,6 +55,9 @@ router.get("/users", anyAuthWithId, userSearchLimiter, async (req, res) => {
     }
 
     const rx = new RegExp(escapeRegex(qRaw), "i");
+    // Sin bloqueados (en cualquier dirección) ni cuentas suspendidas
+    const viewer = await resolveViewer(req);
+    const hide = viewer ? [...(await blockedIdSet(viewer._id))].map((id) => new mongoose.Types.ObjectId(id)) : [];
     const match = {
       $or: [
         // Los usernames sacados del teléfono no se buscan (permitiría buscar por número)
@@ -60,6 +65,8 @@ router.get("/users", anyAuthWithId, userSearchLimiter, async (req, res) => {
         { entName: rx },
         { name: rx },
       ],
+      ...(hide.length ? { _id: { $nin: hide } } : {}),
+      suspendedAt: null,
     };
 
     const [total, items] = await Promise.all([

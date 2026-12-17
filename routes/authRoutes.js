@@ -21,6 +21,7 @@ const {
   anyAuth,
   ensureUserId,
   verifyFirebaseIdToken,
+  optionalAnyAuth,
 } = require("../middlewares/authMiddleware");
 
 const mongoose = require("mongoose");
@@ -917,6 +918,9 @@ const searchUsersHandler = async (req, res) => {
       return p.startsWith("/") ? `${origin}${p}` : `${origin}/${p}`;
     };
 
+    // Sin bloqueados (cualquier dirección; solo con sesión) ni cuentas suspendidas
+    const viewer = await resolveViewer(req);
+    const hide = viewer ? [...(await blockedIdSet(viewer._id))].map((id) => new mongoose.Types.ObjectId(id)) : [];
     const users = await User.find({
       $or: [
         // Los usernames sacados del teléfono no se buscan (permitiría buscar por número)
@@ -925,6 +929,8 @@ const searchUsersHandler = async (req, res) => {
         { entName: rx },
         { instagram: rx },
       ],
+      ...(hide.length ? { _id: { $nin: hide } } : {}),
+      suspendedAt: null,
     })
       .select("username phoneNumber entityName entName role profilePicture instagram bio isPrivate createdAt")
       .sort({ createdAt: -1 })
@@ -954,9 +960,10 @@ const searchUsersHandler = async (req, res) => {
   }
 };
 
-router.get("/users/search", searchUsersHandler);
+// optionalAnyAuth: sigue siendo pública; con sesión se quitan los bloqueados
+router.get("/users/search", optionalAnyAuth, searchUsersHandler);
 // Alias opcional por comodidad
-router.get("/searchUsers", searchUsersHandler);
+router.get("/searchUsers", optionalAnyAuth, searchUsersHandler);
 
 /* -------- Obtener usuario por id (pública) — al final -------- */
 // Antes: pública y sin sesión, devolvía el documento entero (teléfono, email,
@@ -981,6 +988,10 @@ router.get("/:userId", anyAuth, ensureUserId, async (req, res) => {
     // listas de seguidores/seguidos ni solicitudes. Sí los campos CALCULADOS
     // de privacidad y seguimiento (los mismos que GET /api/users/:id).
     const privacyViewer = await resolveViewer(req);
+    // Bloqueo (cualquier dirección) o cuenta suspendida: como si no existiera
+    if (user.suspendedAt || (privacyViewer && isBlocked(privacyViewer, user))) {
+      return res.status(404).json({ message: "Usuario no encontrado" });
+    }
     const rel = await followState(privacyViewer && privacyViewer._id, user._id);
     const base = process.env.BACKEND_URL || `${req.protocol}://${req.get("host")}`;
     const pic = user.profilePicture || null;

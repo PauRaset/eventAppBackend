@@ -6,6 +6,10 @@ const { sendPushNotificationToUser } = require('../utils/sendPushNotification');
 const UserClubPromotionProgress = require('../models/UserClubPromotionProgress');
 // Estado de seguimiento calculado (relación completa, solicitudes) sin cargar listas
 const { followState, followStatesFor } = require('../utils/followState');
+// Bloqueos (las dos direcciones): utils/blocks.js. Se carga al usarse (blocks
+// también usa este controlador).
+const blocks = () => require('../utils/blocks');
+const NOT_FOUND_USER = { message: 'Usuario no encontrado' };
 // Nombres públicos: nunca nada derivado del teléfono (utils/publicName.js)
 const {
   publicUsername,
@@ -260,6 +264,13 @@ const resolvePair = async (req, rawTargetId) => {
   if (String(me._id) === String(target._id)) {
     return { error: [400, { message: 'No puedes seguirte a ti mismo' }] };
   }
+  // Bloqueo: si me ha bloqueado, para mí no existe (404, como un perfil
+  // inexistente); si le he bloqueado yo, 403 para que la app pida desbloquear.
+  const iBlocked = (me.blockedUsers || []).some((b) => String(b && b.user) === String(target._id));
+  if (iBlocked) return { error: [403, { error: 'blocked', message: 'Has bloqueado a este usuario' }] };
+  if ((target.blockedUsers || []).some((b) => String(b && b.user) === String(me._id))) {
+    return { error: [404, { message: 'Usuario objetivo no encontrado' }] };
+  }
   return { me, target };
 };
 
@@ -401,6 +412,12 @@ const canViewSocialLists = async (req, target) => {
   return inTheirFollowers && inMyFollowing;
 };
 
+/** Ids con bloqueo (cualquier dirección) respecto a quien hace la petición. */
+const blockedSetForRequest = async (req) => {
+  const viewer = await resolveUserByKey(pickUserId(req));
+  return viewer ? blocks().blockedIdSet(viewer._id) : new Set();
+};
+
 // Requiere auth (socialRoutes). Perfil privado: solo lo ve él mismo o quien le sigue.
 exports.getFollowers = async (req, res) => {
   try {
@@ -413,6 +430,9 @@ exports.getFollowers = async (req, res) => {
       .populate('followers', '_id username phoneNumber profilePicture')
       .lean(); // en bruto: si no, privacy/privateProfile/profilePrivate no se leen
     if (!u) return res.status(404).json({ message: 'Usuario no encontrado' });
+    const hide = await blockedSetForRequest(req);
+    if (hide.has(String(u._id))) return res.status(404).json(NOT_FOUND_USER);
+    u.followers = (u.followers || []).filter((f) => f && !hide.has(String(f._id)));
 
     if (!(await canViewSocialLists(req, u))) {
       return res.status(403).json({ message: 'Este perfil es privado' });
@@ -442,6 +462,9 @@ exports.getFollowing = async (req, res) => {
       .populate('following', '_id username phoneNumber profilePicture')
       .lean(); // en bruto: si no, privacy/privateProfile/profilePrivate no se leen
     if (!u) return res.status(404).json({ message: 'Usuario no encontrado' });
+    const hide = await blockedSetForRequest(req);
+    if (hide.has(String(u._id))) return res.status(404).json(NOT_FOUND_USER);
+    u.following = (u.following || []).filter((f) => f && !hide.has(String(f._id)));
 
     if (!(await canViewSocialLists(req, u))) {
       return res.status(403).json({ message: 'Este perfil es privado' });
@@ -509,6 +532,10 @@ const listSocialPage = (kind) => async (req, res) => {
     const fields = kind === 'followers' ? 'followers' : 'following followers';
     const target = await User.findById(targetId).select(`${fields} ${PRIVACY_FIELDS}`).lean();
     if (!target) return res.status(404).json({ error: 'user_not_found', message: 'Usuario no encontrado' });
+    // Bloqueo en cualquier dirección: ni su perfil ni sus listas, y nadie
+    // bloqueado aparece en las listas de otros
+    const hide = await blocks().blockedIdSet(viewer._id);
+    if (hide.has(targetId)) return res.status(404).json({ error: 'user_not_found', message: 'Usuario no encontrado' });
 
     if (!(await canViewSocialLists(req, target))) {
       return res.status(403).json({ error: 'private_profile', message: 'Este perfil es privado' });
@@ -518,7 +545,7 @@ const listSocialPage = (kind) => async (req, res) => {
     const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(limitRaw, 1), PAGE_MAX) : PAGE_DEFAULT;
 
     // Lista completa con su posición (posición mayor = seguimiento más reciente)
-    let entries = (target[kind] || []).map((id, i) => ({ id: String(id), i }));
+    let entries = (target[kind] || []).map((id, i) => ({ id: String(id), i })).filter((e) => !hide.has(e.id));
 
     // Búsqueda por nombre (sin distinguir mayúsculas, por el principio), dentro de esta lista
     const q = String(req.query.q || '').trim().replace(/^@/, '').slice(0, 50);
@@ -653,6 +680,9 @@ exports.getUserStats = async (req, res) => {
     const viewer = await resolveUserByKey(pickUserId(req));
     const st = await followState(viewer && viewer._id, req.params.id);
     if (!st.exists) return res.status(404).json({ message: 'Usuario no encontrado' });
+    if (viewer && (await blocks().isBlockedPair(viewer._id, req.params.id))) {
+      return res.status(404).json({ message: 'Usuario no encontrado' });
+    }
 
     res.json({
       followers: st.followersCount,
@@ -752,6 +782,9 @@ exports.acceptFollowRequest = async (req, res) => {
     if (!me) return res.status(401).json({ message: 'No autorizado' });
     if (!requester) return res.status(404).json({ message: 'Usuario solicitante no encontrado' });
     if (String(me._id) === String(requester._id)) return res.status(400).json({ message: 'requesterId inválido' });
+    if (await blocks().isBlockedPair(me._id, requester._id)) {
+      return res.status(404).json({ message: 'Solicitud no encontrada' });
+    }
 
     const st = await followState(requester._id, me._id);
     if (st.isFollowing) {
@@ -856,6 +889,7 @@ exports.listFollowRequests = async (req, res) => {
     const halfSent = await User.find({ followRequestsSent: me._id }).select('_id').lean();
     for (const u of halfSent) if (!pos.has(String(u._id))) pos.set(String(u._id), -1);
     pos.delete(String(me._id));
+    for (const id of await blocks().blockedIdSet(me._id)) pos.delete(id); // bloqueos: fuera
     if (!pos.size) return res.json({ items: [], nextCursor: null, total: 0 });
 
     const ids = [...pos.keys()].map(oid);
@@ -899,3 +933,7 @@ exports.listFollowRequests = async (req, res) => {
     return res.status(500).json({ message: 'Error en servidor' });
   }
 };
+
+// Para utils/blocks.js y el borrado de cuenta (mismas reglas de contadores)
+exports.removeFollowEdge = removeFollowEdge;
+exports.syncFollowedUsersPromotionCounter = syncFollowedUsersPromotionCounter;
