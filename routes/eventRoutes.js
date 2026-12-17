@@ -4718,11 +4718,9 @@ router.post("/:id/attend", anyAuth, ensureUserId, requireOnboardingToAttend, asy
       await syncPromotionAfterAttend({ userId, clubId, eventId });
     }
 
-    // 5) Responder (misma forma que antes: _id + lista de asistentes ya actualizada)
+    // 5) Responder: _id + número de asistentes y si voy (sin la lista de ids: fase B)
     return res.json({
       _id: after._id,
-      // TODO FASE B: quitar `attendees` (ids de todos los asistentes) cuando la app use attendeesCount/iAttend
-      attendees,
       attendeesCount: attendees.length,
       iAttend: !!attendedNow,
     });
