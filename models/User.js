@@ -236,6 +236,8 @@ userSchema.index({ followingCount: 1 });
 userSchema.index({ followRequestsReceived: 1 });
 userSchema.index({ followRequestsSent: 1 });
 userSchema.index({ "blockedUsers.user": 1 }); // quién me ha bloqueado
+// Cuentas suspendidas (pocas): índice parcial, solo las que tienen fecha
+userSchema.index({ suspendedAt: 1 }, { partialFilterExpression: { suspendedAt: { $type: "date" } } });
 // Username sin distinguir mayúsculas (disponibilidad / unicidad en utils/onboarding.js).
 // NO único todavía: antes hay que revisar los duplicados (scripts/findDuplicateUsernames.js).
 userSchema.index(

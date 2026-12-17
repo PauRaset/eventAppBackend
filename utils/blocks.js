@@ -70,4 +70,28 @@ async function unblockUser(meId, targetId) {
   return { removed: modified(r) };
 }
 
-module.exports = { blockedIdSet, isBlockedPair, blockUser, unblockUser };
+/** Ids (string) de las cuentas suspendidas por moderación (índice parcial: pocas). */
+async function suspendedIdSet() {
+  const rows = await User.find({ suspendedAt: { $type: 'date' } }).select('_id').lean();
+  return new Set(rows.map((u) => String(u._id)));
+}
+
+/**
+ * Quién no debe aparecer en las listas sociales para este usuario: bloqueos
+ * (cualquier dirección) y cuentas suspendidas. Sin usuario: solo suspendidas.
+ */
+async function hiddenIdSet(userId) {
+  if (!userId || !mongoose.isValidObjectId(String(userId))) return suspendedIdSet();
+  const out = new Set();
+  // Dos consultas (como blockedIdSet): mis bloqueos, y quien me ha bloqueado o
+  // está suspendido (cada rama del $or usa su índice)
+  const [me, others] = await Promise.all([
+    User.findById(userId).select('blockedUsers').lean(),
+    User.find({ $or: [{ 'blockedUsers.user': oid(userId) }, { suspendedAt: { $type: 'date' } }] }).select('_id').lean(),
+  ]);
+  for (const b of (me && me.blockedUsers) || []) if (b && b.user) out.add(String(b.user));
+  for (const u of others) out.add(String(u._id));
+  return out;
+}
+
+module.exports = { blockedIdSet, isBlockedPair, blockUser, unblockUser, suspendedIdSet, hiddenIdSet };

@@ -412,10 +412,10 @@ const canViewSocialLists = async (req, target) => {
   return inTheirFollowers && inMyFollowing;
 };
 
-/** Ids con bloqueo (cualquier dirección) respecto a quien hace la petición. */
+/** Ids ocultos para quien hace la petición: bloqueos (cualquier dirección) y cuentas suspendidas. */
 const blockedSetForRequest = async (req) => {
   const viewer = await resolveUserByKey(pickUserId(req));
-  return viewer ? blocks().blockedIdSet(viewer._id) : new Set();
+  return blocks().hiddenIdSet(viewer ? viewer._id : null);
 };
 
 // Requiere auth (socialRoutes). Perfil privado: solo lo ve él mismo o quien le sigue.
@@ -532,10 +532,10 @@ const listSocialPage = (kind) => async (req, res) => {
     const fields = kind === 'followers' ? 'followers' : 'following followers';
     const target = await User.findById(targetId).select(`${fields} ${PRIVACY_FIELDS}`).lean();
     if (!target) return res.status(404).json({ error: 'user_not_found', message: 'Usuario no encontrado' });
-    // Bloqueo en cualquier dirección: ni su perfil ni sus listas, y nadie
-    // bloqueado aparece en las listas de otros
-    const hide = await blocks().blockedIdSet(viewer._id);
-    if (hide.has(targetId)) return res.status(404).json({ error: 'user_not_found', message: 'Usuario no encontrado' });
+    // Bloqueo en cualquier dirección o cuenta suspendida: ni su perfil ni sus
+    // listas, y no aparecen en las listas de otros
+    const hide = await blocks().hiddenIdSet(viewer._id);
+    if (hide.has(targetId) && targetId !== viewerId) return res.status(404).json({ error: 'user_not_found', message: 'Usuario no encontrado' });
 
     if (!(await canViewSocialLists(req, target))) {
       return res.status(403).json({ error: 'private_profile', message: 'Este perfil es privado' });
@@ -680,7 +680,10 @@ exports.getUserStats = async (req, res) => {
     const viewer = await resolveUserByKey(pickUserId(req));
     const st = await followState(viewer && viewer._id, req.params.id);
     if (!st.exists) return res.status(404).json({ message: 'Usuario no encontrado' });
-    if (viewer && (await blocks().isBlockedPair(viewer._id, req.params.id))) {
+    if (
+      (viewer && (await blocks().isBlockedPair(viewer._id, req.params.id))) ||
+      (isObjectId(req.params.id) && (await User.exists({ _id: req.params.id, suspendedAt: { $type: 'date' } })))
+    ) {
       return res.status(404).json({ message: 'Usuario no encontrado' });
     }
 
@@ -889,7 +892,7 @@ exports.listFollowRequests = async (req, res) => {
     const halfSent = await User.find({ followRequestsSent: me._id }).select('_id').lean();
     for (const u of halfSent) if (!pos.has(String(u._id))) pos.set(String(u._id), -1);
     pos.delete(String(me._id));
-    for (const id of await blocks().blockedIdSet(me._id)) pos.delete(id); // bloqueos: fuera
+    for (const id of await blocks().hiddenIdSet(me._id)) pos.delete(id); // bloqueos y suspendidas: fuera
     if (!pos.size) return res.json({ items: [], nextCursor: null, total: 0 });
 
     const ids = [...pos.keys()].map(oid);
