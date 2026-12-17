@@ -3,6 +3,28 @@
 const admin = require('../middlewares/firebaseAdmin');
 const User = require('../models/User');
 
+// Preferencias de push (User.notificationPrefs): qué preferencia decide cada tipo.
+// Tipos sin preferencia (entradas, recordatorios y cambios de eventos): siempre.
+const PREF_BY_TYPE = {
+  follow: 'follows',
+  follow_request: 'follows',
+  follow_accepted: 'follows',
+  photo_reaction: 'photoReactions',
+  new_event_photo: 'newEventPhotos',
+  promotion_completed: 'promotions',
+  promotion_level_up: 'promotions',
+  promotion_reward_claimed: 'promotions',
+  promotion_reward: 'promotions',
+};
+const NOTIFICATION_PREF_KEYS = ['follows', 'photoReactions', 'newEventPhotos', 'promotions'];
+
+/** ¿Quiere este usuario el push de este tipo? (sin el campo guardado: sí) */
+function pushAllowedByPrefs(user, type) {
+  const key = PREF_BY_TYPE[String(type || '')];
+  if (!key) return true;
+  return !(user && user.notificationPrefs && user.notificationPrefs[key] === false);
+}
+
 function normalizeRouteTarget(routeTarget) {
   return (routeTarget || '').toString().trim();
 }
@@ -45,7 +67,19 @@ async function sendPushNotificationToUser(userId, notification) {
       return { ok: false, sent: 0, reason: 'missing_user_or_notification' };
     }
 
-    const user = await User.findById(userId).select('fcmTokens').lean();
+    const user = await User.findById(userId).select('fcmTokens notificationPrefs blockedUsers').lean();
+
+    // La notificación dentro de la app ya está creada; aquí solo se decide el push.
+    if (!pushAllowedByPrefs(user, notification.type)) {
+      return { ok: true, sent: 0, reason: 'disabled_by_prefs' };
+    }
+    // Sin push de alguien con quien hay un bloqueo (cualquier dirección)
+    const actorId = notification.actor && (notification.actor._id || notification.actor);
+    if (actorId && String(actorId) !== String(userId)) {
+      const iBlocked = (user?.blockedUsers || []).some((b) => String(b && b.user) === String(actorId));
+      const blockedMe = !iBlocked && (await User.exists({ _id: actorId, 'blockedUsers.user': userId }));
+      if (iBlocked || blockedMe) return { ok: true, sent: 0, reason: 'blocked' };
+    }
     const tokens = Array.isArray(user?.fcmTokens)
       ? user.fcmTokens
           .map((entry) => (entry?.token || '').toString().trim())
@@ -126,4 +160,7 @@ async function sendPushNotificationToUser(userId, notification) {
 
 module.exports = {
   sendPushNotificationToUser,
+  pushAllowedByPrefs,
+  PREF_BY_TYPE,
+  NOTIFICATION_PREF_KEYS,
 };
