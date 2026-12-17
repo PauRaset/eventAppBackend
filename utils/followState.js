@@ -82,4 +82,53 @@ async function followState(viewerId, targetId) {
   };
 }
 
-module.exports = { followState, isPrivateProfile, toOid };
+/**
+ * Lo mismo que followState(viewer, X) para MUCHOS perfiles X a la vez (una
+ * página de una lista), con UNA sola consulta: la agregación sobre los X
+ * responde si el viewer está en sus followers / followRequestsReceived; el lado
+ * del viewer sale de su documento ya cargado (following, followRequestsSent).
+ *   viewer: documento con _id, following y followRequestsSent (o null)
+ *   ids:    _id de los perfiles
+ *   fields: campos extra que devolver de cada perfil (p. ej. username)
+ * -> Map(id -> { doc, isPrivate, isFollowing, requestPending })
+ *   (mismas reglas que followState: relación completa; requestPending solo en privado)
+ */
+async function followStatesFor(viewer, ids, fields = []) {
+  const User = require('../models/User');
+  const oids = (ids || []).map(toOid).filter(Boolean);
+  const out = new Map();
+  if (!oids.length) return out;
+
+  const vid = toOid(viewer && viewer._id);
+  const other = vid || new mongoose.Types.ObjectId('000000000000000000000000');
+  const docs = await User.aggregate([
+    { $match: { _id: { $in: oids } } },
+    {
+      $project: {
+        ...Object.fromEntries(fields.map((f) => [f, 1])),
+        isPrivate: 1,
+        privateProfile: 1,
+        profilePrivate: 1,
+        privacy: 1,
+        inFollowers: inArray('followers', other),
+        inRequestsReceived: inArray('followRequestsReceived', other),
+      },
+    },
+  ]);
+
+  const mine = (list) => new Set((list || []).map((x) => String(x && x._id != null ? x._id : x)));
+  const following = mine(viewer && viewer.following);
+  const sent = mine(viewer && viewer.followRequestsSent);
+  for (const d of docs) {
+    const id = String(d._id);
+    const isPrivate = isPrivateProfile(d);
+    const isSelf = !!vid && vid.equals(d._id);
+    const isFollowing = !!vid && !isSelf && !!d.inFollowers && following.has(id);
+    const rawRequestPending = !!vid && !isSelf && (sent.has(id) || !!d.inRequestsReceived);
+    const { inFollowers, inRequestsReceived, privateProfile, profilePrivate, privacy, ...doc } = d; // eslint-disable-line no-unused-vars
+    out.set(id, { doc, isPrivate, isFollowing, requestPending: isPrivate && !isFollowing && rawRequestPending });
+  }
+  return out;
+}
+
+module.exports = { followState, followStatesFor, isPrivateProfile, toOid };

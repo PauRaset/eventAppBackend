@@ -5,7 +5,7 @@ const Notification = require('../models/Notification');
 const { sendPushNotificationToUser } = require('../utils/sendPushNotification');
 const UserClubPromotionProgress = require('../models/UserClubPromotionProgress');
 // Estado de seguimiento calculado (relación completa, solicitudes) sin cargar listas
-const { followState } = require('../utils/followState');
+const { followState, followStatesFor } = require('../utils/followState');
 // Nombres públicos: nunca nada derivado del teléfono (utils/publicName.js)
 const {
   publicUsername,
@@ -468,7 +468,8 @@ exports.getFollowing = async (req, res) => {
 // cada grupo, del seguimiento más reciente al más antiguo (posición en el
 // array: los nuevos se añaden al final). El cursor guarda grupo + id (y la
 // posición, por si esa persona desaparece de la lista entre páginas).
-// Cada fila: { _id, displayName, username, avatarUrl, iFollow, isMe, requested }
+// Cada fila: { _id, displayName, username, avatarUrl, iFollow, isMe, requested, isPrivate }
+// (iFollow / requested con las mismas reglas que el perfil: utils/followState)
 // ———————————————————————————————————————————————————————————————————————
 const PAGE_DEFAULT = 30;
 const PAGE_MAX = 50;
@@ -538,10 +539,10 @@ const listSocialPage = (kind) => async (req, res) => {
       entries = entries.filter((e) => hitSet.has(e.id));
     }
 
+    // Orden: grupo (0 = lo sigo según mi following, 1 = el resto) y, dentro, más
+    // reciente primero. El grupo se decide con mi lista (sin consultar a todos);
+    // iFollow de cada fila sí usa la relación completa (abajo).
     const iFollowSet = new Set((viewer.following || []).map(String));
-    const requestedSet = new Set((viewer.followRequestsSent || []).map(String));
-
-    // Orden: grupo (0 = lo sigo, 1 = el resto) y, dentro, más reciente primero
     const ordered = entries
       .map((e) => ({ ...e, g: iFollowSet.has(e.id) ? 0 : 1 }))
       .sort((a, b) => a.g - b.g || b.i - a.i);
@@ -560,27 +561,30 @@ const listSocialPage = (kind) => async (req, res) => {
     }
 
     const page = ordered.slice(start, start + limit);
-    const users = page.length
-      ? await User.find({ _id: { $in: page.map((e) => oid(e.id)) } })
-          // phoneNumber: solo para detectar nombres sacados del teléfono; nunca sale
-          .select('_id username entityName entName phoneNumber profilePicture')
-          .lean()
-      : [];
-    const byId = new Map(users.map((u) => [String(u._id), u]));
+    // UNA consulta para toda la página: datos públicos + estado de seguimiento
+    // con las mismas reglas que GET /api/users/:id (utils/followState):
+    //   iFollow   = relación completa (en su followers Y en mi following)
+    //   requested = solo si su perfil es privado y tengo una solicitud pendiente
+    const states = await followStatesFor(
+      viewer,
+      page.map((e) => e.id),
+      // phoneNumber: solo para detectar nombres sacados del teléfono; nunca sale
+      ['username', 'entityName', 'entName', 'phoneNumber', 'profilePicture']
+    );
 
     const items = page
-      .filter((e) => byId.has(e.id)) // cuentas borradas que aún figuran en el array
+      .filter((e) => states.has(e.id)) // cuentas borradas que aún figuran en el array
       .map((e) => {
-        const u = byId.get(e.id);
-        const iFollow = iFollowSet.has(e.id);
+        const { doc: u, isPrivate, isFollowing, requestPending } = states.get(e.id);
         return {
           _id: e.id,
           displayName: publicDisplayName(u),
           username: publicUsername(u),
           avatarUrl: absUrlFromUpload(req, u.profilePicture),
-          iFollow,
+          iFollow: isFollowing,
           isMe: e.id === viewerId,
-          requested: !iFollow && requestedSet.has(e.id),
+          requested: requestPending,
+          isPrivate,
         };
       });
 
