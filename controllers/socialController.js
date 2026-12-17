@@ -127,6 +127,35 @@ const createFollowNotification = async ({ actor, target, isRequest = false }) =>
   }
 };
 
+// follow_accepted: B (requester) recibe "{A} ha aceptado tu solicitud" con push.
+// Una por pareja (upsert): aceptar dos veces no la duplica.
+const createFollowAcceptedNotification = async ({ owner, requester }) => {
+  try {
+    if (!owner?._id || !requester?._id) return;
+    const ownerName = displayNameForUser(owner);
+    const notification = await Notification.findOneAndUpdate(
+      { user: requester._id, actor: owner._id, type: 'follow_accepted' },
+      {
+        $set: {
+          title: 'Solicitud aceptada',
+          body: `${ownerName} ha aceptado tu solicitud`,
+          routeTarget: `profile:${owner._id}`,
+          previewImage: previewImageForUser(owner),
+          read: false,
+          readAt: null,
+          pushSent: false,
+          meta: { actorUsername: ownerName },
+        },
+        $setOnInsert: { user: requester._id, actor: owner._id, type: 'follow_accepted' },
+      },
+      { upsert: true, new: true, setDefaultsOnInsert: true }
+    );
+    if (notification?._id) await sendPushNotificationToUser(requester._id, notification);
+  } catch (err) {
+    console.warn('[notifications][follow_accepted] create failed:', err?.message || err);
+  }
+};
+
 const clearFollowRequestNotification = async ({ actorId, targetId }) => {
   try {
     if (!actorId || !targetId) return;
@@ -702,7 +731,9 @@ exports.acceptFollowRequest = async (req, res) => {
       return res.status(404).json({ message: 'Solicitud no encontrada' });
     }
 
-    await acceptRequestEdge(requester, me);
+    const { added } = await acceptRequestEdge(requester, me);
+    // B se entera de que puede ver mi perfil (solo si esta petición lo ha añadido)
+    if (added) await createFollowAcceptedNotification({ owner: me, requester });
     return sendRequestAnswer(res, true, me, requester, { alreadyFollowing: false });
   } catch (err) {
     console.error('[acceptFollowRequest] err', err);

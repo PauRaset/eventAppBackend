@@ -17,6 +17,7 @@ const notificationSchema = new mongoose.Schema(
       enum: [
         'follow',
         'follow_request',
+        'follow_accepted', // A aceptó la solicitud de B (la recibe B)
         'photo_reaction',
         'new_event_photo',
         'event_reminder',
