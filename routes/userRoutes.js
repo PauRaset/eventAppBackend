@@ -768,6 +768,7 @@ router.get('/:id/moments', optionalAnyAuth, async (req, res) => {
       const photos = Array.isArray(event.photos) ? event.photos : [];
       for (const photo of photos) {
         if (!photo?.by || String(photo.by) !== targetId) continue;
+        if (photo.hiddenAt) continue; // oculta por moderación: para todos, también su autor
 
         const status = (photo.status || '').toString().toLowerCase();
         const validationResult = (photo.validationResult || '').toString().toLowerCase();
@@ -862,6 +863,7 @@ router.get('/:id/club-moments', optionalAnyAuth, async (req, res) => {
       const photos = Array.isArray(event.photos) ? event.photos : [];
 
       for (const photo of photos) {
+        if (photo?.hiddenAt) continue; // oculta por moderación
         const status = (photo.status || '').toString().toLowerCase();
         const validationResult = (photo.validationResult || '').toString().toLowerCase();
         const isApproved =
@@ -1169,3 +1171,8 @@ router.get("/:id/avatar", async (req, res) => {
 });
 
 module.exports = router;
+// Mismos middlewares para routes/accountRoutes.js (ajustes de cuenta)
+module.exports.anyAuth = anyAuth;
+module.exports.ensureUserId = ensureUserId;
+module.exports.extractIdToken = extractIdToken;
+module.exports.absUrlFromUpload = absUrlFromUpload;

@@ -1598,6 +1598,7 @@ function isApprovedPhotoEntry(p) {
   if (!p) return false;
   if (typeof p === "string") return true; // legacy
   if (typeof p === "object") {
+    if (p.hiddenAt) return false; // oculta por moderación: para todos
     const st = String(p.status || "approved");
     return st === "approved";
   }
@@ -3606,7 +3607,8 @@ router.post(
         (p) =>
           p &&
           typeof p === "object" &&
-          String(p.photoId || "") === String(photoId)
+          String(p.photoId || "") === String(photoId) &&
+          !p.hiddenAt // oculta por moderación: no se puede reaccionar ni firmar
       );
 
       if (idx === -1) {
@@ -3707,7 +3709,8 @@ router.post(
         (p) =>
           p &&
           typeof p === "object" &&
-          String(p.photoId || "") === String(photoId)
+          String(p.photoId || "") === String(photoId) &&
+          !p.hiddenAt // oculta por moderación: no se puede reaccionar ni firmar
       );
       if (idx === -1) {
         return res.status(404).json({ message: "Foto no encontrada" });
@@ -3785,7 +3788,8 @@ router.delete(
         (p) =>
           p &&
           typeof p === "object" &&
-          String(p.photoId || "") === String(photoId)
+          String(p.photoId || "") === String(photoId) &&
+          !p.hiddenAt // oculta por moderación: no se puede reaccionar ni firmar
       );
       if (idx === -1) {
         return res.status(404).json({ message: "Foto no encontrada" });
@@ -3844,6 +3848,7 @@ router.get("/:id/photos/moderation", anyAuth, ensureUserId, async (req, res) => 
 
     const filtered = all.filter((p) => {
       if (!p || typeof p !== "object") return false;
+      if (p.hiddenAt) return false; // oculta por moderación: tampoco en el panel
       const st = String(p.status || "approved");
       return st === status;
     });
@@ -4047,7 +4052,7 @@ router.get("/:id/photos/:photoId/file", anyAuth, ensureUserId, async (req, res) 
     }
 
     const photo = (event.photos || []).find(
-      (p) => p && typeof p === "object" && String(p.photoId || "") === String(photoId)
+      (p) => p && typeof p === "object" && String(p.photoId || "") === String(photoId) && !p.hiddenAt
     );
     if (!photo) {
       return res.status(404).json({ message: "Foto no encontrada" });

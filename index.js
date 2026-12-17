@@ -1266,6 +1266,8 @@ app.use("/api/clubs", clubRoutes);
 app.use("/api/clubs", promoterRoutes); // promotores del club (rutas nuevas, no pisan clubRoutes)
 app.use("/api/public", publicPromoterRoutes); // página pública del promotor (sin auth)
 app.use("/api/admin/fees", adminFeeRoutes); // 404 si NV_ADMIN_TOKEN no está definida
+app.use("/api/reports", require("./routes/reportRoutes")); // denuncias
+app.use("/api/admin/reports", require("./routes/reportRoutes").adminRouter); // revisión (x-nv-admin-token)
 app.use("/api/social", socialRoutes);
 app.use("/api/config", configRoutes);
 
