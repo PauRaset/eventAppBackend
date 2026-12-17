@@ -17,8 +17,9 @@ const DOOR_AUDIENCE = 'nv-door';
 const DOOR_TOKEN_TTL = '14h';
 const DOOR_TOKEN_TTL_MS = 14 * 60 * 60 * 1000;
 
-// Únicas rutas en las que un token de puerta vale
-const DOOR_ALLOWED_PATHS = new Set(['/api/checkin', '/api/checkin/events', '/api/door/login', '/api/door/me']);
+// Únicas rutas en las que un token de puerta vale (más todo /api/door/*)
+const DOOR_ALLOWED_PATHS = new Set(['/api/checkin', '/api/checkin/events']);
+const DOOR_ALLOWED_PREFIX = '/api/door/';
 
 function doorSecret() {
   const own = (process.env.DOOR_JWT_SECRET || '').trim();
@@ -123,7 +124,7 @@ function doorTokenGuard(req, res, next) {
   if (req.method === 'OPTIONS') return next();
   if (!carriesDoorToken(req)) return next();
   const path = String(req.path || '').replace(/\/+$/, '') || '/';
-  if (DOOR_ALLOWED_PATHS.has(path)) return next();
+  if (DOOR_ALLOWED_PATHS.has(path) || path.startsWith(DOOR_ALLOWED_PREFIX)) return next();
   return res.status(403).json({ ok: false, reason: 'door_token_forbidden' });
 }
 

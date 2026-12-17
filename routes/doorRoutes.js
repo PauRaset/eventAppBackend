@@ -24,16 +24,22 @@ const GENERIC_ERROR = { ok: false, error: 'invalid_credentials', message: 'Usuar
 // Hash de relleno: si el usuario no existe se compara igual (mismo tiempo de respuesta)
 const DUMMY_HASH = bcrypt.hashSync('000000-no-user', 10);
 
-// 30 intentos de login cada 15 min por IP (DOOR_LOGIN_RATE_LIMIT_IP para ajustarlo)
-const doorLoginLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: () => Number(process.env.DOOR_LOGIN_RATE_LIMIT_IP) || 30,
-  standardHeaders: true,
-  legacyHeaders: false,
-  keyGenerator: (req) => 'door-login:' + (rateLimit.ipKeyGenerator ? rateLimit.ipKeyGenerator(req.ip) : req.ip),
-  handler: (_req, res) =>
-    res.status(429).json({ ok: false, error: 'rate_limited', message: 'Demasiados intentos. Prueba más tarde.' }),
-});
+// 30 peticiones cada 15 min por IP (DOOR_LOGIN_RATE_LIMIT_IP para ajustarlo).
+// Misma configuración para el login y para la ficha pública del club, cada uno
+// con su contador (abrir la página no gasta intentos de login).
+function doorIpLimiter(prefix) {
+  return rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: () => Number(process.env.DOOR_LOGIN_RATE_LIMIT_IP) || 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req) => prefix + (rateLimit.ipKeyGenerator ? rateLimit.ipKeyGenerator(req.ip) : req.ip),
+    handler: (_req, res) =>
+      res.status(429).json({ ok: false, error: 'rate_limited', message: 'Demasiados intentos. Prueba más tarde.' }),
+  });
+}
+const doorLoginLimiter = doorIpLimiter('door-login:');
+const doorClubLimiter = doorIpLimiter('door-club:');
 
 function str(v, max = 100) {
   return typeof v === 'string' ? v.trim().slice(0, max) : typeof v === 'number' ? String(v) : '';
@@ -122,6 +128,19 @@ router.post('/login', doorLoginLimiter, async (req, res) => {
     });
   } catch (e) {
     console.error('[door] login error:', e?.message || e);
+    return res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
+// GET /api/door/club/:slug (público): solo { name, logo } para la pantalla de login
+router.get('/club/:slug', doorClubLimiter, async (req, res) => {
+  try {
+    const slug = str(req.params.slug).toLowerCase();
+    const club = slug ? await Club.findOne({ slug }).select('_id name ownerUserId').lean() : null;
+    if (!club) return res.status(404).json({ ok: false, error: 'not_found' });
+    return res.json({ name: club.name, logo: await clubLogo(req, club) });
+  } catch (e) {
+    console.error('[door] club error:', e?.message || e);
     return res.status(500).json({ ok: false, error: 'server_error' });
   }
 });
