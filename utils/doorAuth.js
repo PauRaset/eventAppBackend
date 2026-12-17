@@ -21,6 +21,16 @@ const DOOR_TOKEN_TTL_MS = 14 * 60 * 60 * 1000;
 const DOOR_ALLOWED_PATHS = new Set(['/api/checkin', '/api/checkin/events']);
 const DOOR_ALLOWED_PREFIX = '/api/door/';
 
+// Aviso al arrancar (no rompe nada): sin DOOR_JWT_SECRET se deriva de JWT_SECRET
+if (!(process.env.DOOR_JWT_SECRET || '').trim()) {
+  console.warn(
+    '⚠️ [door] DOOR_JWT_SECRET no está definida: los tokens del equipo de puerta se firman con un ' +
+      'secreto DERIVADO de JWT_SECRET. Funciona, pero si cambias JWT_SECRET se cierran todas las ' +
+      'sesiones de puerta. Define DOOR_JWT_SECRET (cadena aleatoria larga) en el entorno.' +
+      (process.env.JWT_SECRET ? '' : ' ⚠️ JWT_SECRET tampoco está definida: el login de puerta no funcionará.')
+  );
+}
+
 function doorSecret() {
   const own = (process.env.DOOR_JWT_SECRET || '').trim();
   if (own) return own;
