@@ -13,6 +13,20 @@ const { ageInfo } = require("../utils/eventAge"); // minAge del evento (M1)
 const { eventAvailability } = require("../utils/stock");
 const { resolveViewer, privacyUpdateFromBody, canSee, visibilityOf, isAcceptedFollower } = require("../utils/privacy");
 const { followState } = require("../utils/followState"); // isFollowing/requestPending/followsMe del perfil
+const { acceptAllPendingFollowRequests } = require("../controllers/socialController");
+
+/**
+ * De privado a público: se aceptan las solicitudes pendientes. El cambio de
+ * privacidad ya está guardado: si esto falla no se responde con error (las
+ * que queden se pueden aceptar a mano y, en un perfil público, seguir es directo).
+ */
+async function acceptPendingOnPublic(userId) {
+  try {
+    await acceptAllPendingFollowRequests(userId);
+  } catch (e) {
+    console.error("[privacy] no se pudieron aceptar las solicitudes pendientes:", e?.message || e);
+  }
+}
 // Nombres públicos: nunca nada derivado del teléfono (utils/publicName.js)
 const {
   publicUsername,
@@ -568,11 +582,16 @@ async function updateMeHandler(req, res) {
       if (check.unchanged) delete update.username;
       else update.username = check.value;
     }
+    // ¿Pasa de privado a público? (para aceptar después sus solicitudes pendientes)
+    const wasPrivate = update.isPrivate === false
+      ? !!(await User.findById(req.user.id).select("isPrivate").lean())?.isPrivate
+      : false;
     // $set parcial: solo lo que ha llegado (sin nada que cambiar, se lee tal cual)
     const user = Object.keys(update).length
       ? await User.findByIdAndUpdate(req.user.id, { $set: update }, { new: true, runValidators: true }).lean()
       : await User.findById(req.user.id).lean();
     if (!user) return res.status(404).json({ message: "Usuario no encontrado" });
+    if (wasPrivate && !user.isPrivate) await acceptPendingOnPublic(user._id);
 
     return res.json({
       _id: user._id,

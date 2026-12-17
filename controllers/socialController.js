@@ -675,14 +675,45 @@ exports.getUserStats = async (req, res) => {
  * cuenta el lado que falta), quita la solicitud y su notificación, y avisa a
  * owner ("X empezó a seguirte", como antes). -> { added }
  */
-const acceptRequestEdge = async (requester, owner) => {
+const acceptRequestEdge = async (requester, owner, { notifyOwner = true } = {}) => {
   const { added } = await addFollowEdge(requester._id, owner._id);
   await Promise.all([
     syncFollowedUsersPromotionCounter(requester._id),
     clearFollowRequestNotification({ actorId: requester._id, targetId: owner._id }),
-    added ? createFollowNotification({ actor: requester, target: owner, isRequest: false }) : null,
+    added && notifyOwner ? createFollowNotification({ actor: requester, target: owner, isRequest: false }) : null,
   ]);
   return { added };
+};
+
+/**
+ * owner ha pasado de privado a público: sus solicitudes pendientes se aceptan
+ * (como en Instagram) y se borran sus notificaciones follow_request. También
+ * las que solo constan en quien la envió. Sin avisos uno a uno a owner.
+ * Solo actúa si owner es público AHORA. -> { accepted }
+ */
+exports.acceptAllPendingFollowRequests = async (ownerId) => {
+  const owner = await User.findById(oid(ownerId))
+    .select('_id username entityName entName phoneNumber profilePicture followRequestsReceived isPrivate')
+    .lean();
+  if (!owner || isPrivateProfile(owner)) return { accepted: 0 };
+
+  const halfSent = await User.find({ followRequestsSent: owner._id }).select('_id').lean();
+  const ids = [...new Set([...(owner.followRequestsReceived || []), ...halfSent.map((u) => u._id)].map(String))]
+    .filter((id) => id !== String(owner._id));
+  if (!ids.length) return { accepted: 0 };
+
+  const requesters = await User.find({ _id: { $in: ids.map(oid) } }).select('_id').lean();
+  let accepted = 0;
+  for (const requester of requesters) {
+    const { added } = await acceptRequestEdge(requester, owner, { notifyOwner: false });
+    if (added) accepted += 1;
+  }
+  // Restos: cuentas borradas que seguían en el array y sus notificaciones
+  await Promise.all([
+    User.updateOne({ _id: owner._id }, { $pullAll: { followRequestsReceived: ids.map(oid) } }),
+    Notification.deleteMany({ user: owner._id, type: 'follow_request', actor: { $in: ids.map(oid) } }),
+  ]);
+  return { accepted };
 };
 
 const sendRequestAnswer = async (res, accepted, me, requester, extra = {}) => {

@@ -8,6 +8,7 @@ const Event = require("../models/Event"); // <- para /me/attending
 const { accessInfo } = require("../utils/accessType");
 const { parseBooleanInput, resolveViewer, canSee } = require("../utils/privacy"); // isPrivate en /update; canViewContent en /:userId
 const { followState } = require("../utils/followState"); // isFollowing/requestPending/followsMe en /:userId
+const { acceptAllPendingFollowRequests } = require("../controllers/socialController"); // privado -> público
 const { ageInfo } = require("../utils/eventAge"); // minAge del evento (M1)
 const { eventAvailability } = require("../utils/stock");
 const { publicGuestListField } = require("../utils/publicGuestList");
@@ -449,11 +450,21 @@ router.put("/update", anyAuth, ensureUserId, async (req, res) => {
     // valor se ignora (como los demás campos de esta ruta con tipo incorrecto).
     // Antes era Boolean(isPrivate): el texto "false" se guardaba como true.
     const isPrivateValue = parseBooleanInput(isPrivate);
+    const wasPrivate = !!user.isPrivate;
     if (isPrivateValue !== undefined) {
       user.isPrivate = isPrivateValue;
     }
 
     await user.save();
+    // De privado a público: se aceptan sus solicitudes pendientes (sin error si falla:
+    // el cambio ya está guardado)
+    if (wasPrivate && !user.isPrivate) {
+      try {
+        await acceptAllPendingFollowRequests(user._id);
+      } catch (e) {
+        console.error("[privacy] no se pudieron aceptar las solicitudes pendientes:", e?.message || e);
+      }
+    }
     res.json({ message: "Perfil actualizado correctamente", user });
   } catch (error) {
     console.error("Error al actualizar usuario:", error);
