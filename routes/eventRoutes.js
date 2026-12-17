@@ -131,7 +131,7 @@ const { eventAgeBlock, enforceAge, EVENT_AGE_FIELDS } = requireEventAge;
 const eventAge = require("../utils/eventAge");
 const { ageInfo } = eventAge;
 // Privacidad: attendeesCount/iAttend en los listados y canSee en los asistentes
-const { attendanceInfo, resolveViewerId, resolveViewer, canSee } = require("../utils/privacy");
+const { attendanceInfo, resolveViewerId, resolveViewer, canSee, withoutAttendees } = require("../utils/privacy");
 
 // Inicializa firebase-admin (y permite usar admin directamente)
 require("../middlewares/firebaseAdmin");
@@ -1856,8 +1856,8 @@ router.get("/", optionalUserId, async (req, res) => {
         .filter(Boolean);
 
       return {
-        // TODO FASE B: quitar `attendees` (ids de todos los asistentes) cuando la app use attendeesCount/iAttend
-        ...event,
+        // Sin el array attendees (privacidad, fase B): solo attendeesCount + iAttend
+        ...withoutAttendees(event),
         ...attendanceInfo(event, viewerId), // attendeesCount + iAttend (false sin sesión)
         imageUrl: absUrlFromUpload(req, event.image),
         ...accessInfo(event), // accessType + requiresTicket (la app no interpreta precios)
@@ -1965,8 +1965,8 @@ router.get("/search", optionalUserId, async (req, res) => {
         .filter(Boolean);
 
       return {
-        // TODO FASE B: quitar `attendees` (ids de todos los asistentes) cuando la app use attendeesCount/iAttend
-        ...event,
+        // Sin el array attendees (privacidad, fase B): solo attendeesCount + iAttend
+        ...withoutAttendees(event),
         ...attendanceInfo(event, viewerId), // attendeesCount + iAttend (false sin sesión)
         imageUrl: absUrlFromUpload(req, event.image),
         ...accessInfo(event), // accessType + requiresTicket (la app no interpreta precios)

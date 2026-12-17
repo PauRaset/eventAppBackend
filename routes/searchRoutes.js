@@ -11,7 +11,7 @@ const { eventAvailability } = require("../utils/stock");
 const { publicUsername, sanitizePublicUser, NOT_PHONE_DERIVED_USERNAME } = require("../utils/publicName");
 const { anyAuthWithId, optionalAnyAuth } = require("../middlewares/authMiddleware");
 // Privacidad: attendeesCount/iAttend en los eventos (sin enseñar quién va)
-const { attendanceInfo, resolveViewerId, resolveViewer } = require("../utils/privacy");
+const { attendanceInfo, resolveViewerId, resolveViewer, withoutAttendees } = require("../utils/privacy");
 const { blockedIdSet } = require("../utils/blocks"); // búsqueda de usuarios: sin bloqueados
 const mongoose = require("mongoose");
 
@@ -142,12 +142,12 @@ router.get("/events", optionalAnyAuth, async (req, res) => {
     const viewerId = await resolveViewerId(req); // una sola consulta, para iAttend
 
     res.json({
-      // TODO FASE B: quitar `attendees` (ids de todos los asistentes) del select y de la respuesta
+      // Sin el array attendees (fase B): se lee solo para attendeesCount + iAttend
       // attendeesCount + iAttend: número de asistentes y si va quien consulta (false sin sesión)
       // accessType + requiresTicket: qué botón mostrar sin pedir el detalle
       // soldOut + spotsLeft: disponibilidad sin pedir /tiers (sin consultas extra)
       // minAge: edad mínima del evento (M1; sin el campo = 18)
-      items: items.map((e) => ({ ...e, ...attendanceInfo(e, viewerId), createdBy: sanitizePublicUser(e.createdBy), ...accessInfo(e), ...ageInfo(e), ...eventAvailability(e) })),
+      items: items.map((e) => ({ ...withoutAttendees(e), ...attendanceInfo(e, viewerId), createdBy: sanitizePublicUser(e.createdBy), ...accessInfo(e), ...ageInfo(e), ...eventAvailability(e) })),
       total,
       page,
       pageSize,

@@ -174,6 +174,17 @@ function attendanceInfo(event, viewerId) {
   };
 }
 
+/**
+ * El evento SIN el array attendees (ids de todos los asistentes): las respuestas
+ * públicas y de usuario solo llevan attendeesCount + iAttend (attendanceInfo).
+ * Quién va, con sus reglas de privacidad: GET /api/events/:id/attendees.
+ */
+function withoutAttendees(event) {
+  if (!event || typeof event !== 'object') return event;
+  const { attendees, ...rest } = event; // eslint-disable-line no-unused-vars
+  return rest;
+}
+
 /* ------------------------------------------------------------------
    Ajustes de privacidad que llegan en un body
 ------------------------------------------------------------------- */
@@ -225,6 +236,7 @@ function privacyUpdateFromBody(body = {}) {
 }
 
 module.exports = {
+  withoutAttendees,
   parseBooleanInput,
   privacyUpdateFromBody,
   attendanceInfo,
