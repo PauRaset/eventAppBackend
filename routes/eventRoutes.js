@@ -3500,9 +3500,9 @@ router.get("/:id", optionalUserId, async (req, res) => {
     const viewerId = await resolveViewerId(req); // para iAttend
 
     const formattedEvent = {
-      // TODO FASE B: quitar `attendees` (ids de todos los asistentes) cuando la app
-      // y el portal (página del evento: attendees.length) usen attendeesCount/iAttend
-      ...obj,
+      // Sin el array attendees (privacidad, fase B): solo attendeesCount + iAttend
+      // (el portal usa attendeesCount en la página del evento)
+      ...withoutAttendees(obj),
       ...attendanceInfo(obj, viewerId), // attendeesCount + iAttend (false sin sesión)
       imageUrl: absUrlFromUpload(req, obj.image),
       ...accessInfo(obj), // accessType + requiresTicket (la app no interpreta precios)
