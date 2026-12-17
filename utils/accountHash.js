@@ -8,6 +8,17 @@
 // Secreto: ACCOUNT_HASH_SECRET o, si no existe, uno derivado de JWT_SECRET.
 const crypto = require('crypto');
 
+// Aviso al arrancar (no rompe nada): sin ACCOUNT_HASH_SECRET se deriva de JWT_SECRET
+if (!(process.env.ACCOUNT_HASH_SECRET || '').trim()) {
+  console.warn(
+    '⚠️ [account] ACCOUNT_HASH_SECRET no está definida: las huellas de cuentas eliminadas (DeletedAccount) ' +
+      'y de compras anonimizadas (buyerRef) usan un secreto DERIVADO de JWT_SECRET. Funciona, pero si cambias ' +
+      'JWT_SECRET las cuentas ya eliminadas dejan de reconocerse y los buyerRef nuevos no coincidirán con los ' +
+      'antiguos. Define ACCOUNT_HASH_SECRET (cadena aleatoria larga) en el entorno y no la cambies.' +
+      (process.env.JWT_SECRET ? '' : ' ⚠️ JWT_SECRET tampoco está definida.')
+  );
+}
+
 function secret() {
   const own = (process.env.ACCOUNT_HASH_SECRET || '').trim();
   if (own) return own;
