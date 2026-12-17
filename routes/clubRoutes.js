@@ -29,7 +29,12 @@ function csvEscape(v) {
   return s;
 }
 
-function ordersToCsv(orders = []) {
+/**
+ * CSV de pedidos. includeEmail: el email del comprador solo si se pide
+ * (?includeEmail=1); por defecto la columna buyer_email va VACÍA (las columnas
+ * no se mueven). El CSV nunca lleva teléfono.
+ */
+function ordersToCsv(orders = [], { includeEmail = false } = {}) {
   const headers = [
     'order_id','created_at','status',
     'club_id','event_id',
@@ -42,7 +47,7 @@ function ordersToCsv(orders = []) {
 
   for (const o of orders) {
     const created = o.createdAt ? new Date(o.createdAt).toISOString() : '';
-    const email = o.email || '';
+    const email = includeEmail ? o.email || '' : '';
     const clubId = o.clubId || '';
     const eventId = o.eventId || '';
     const status = o.status || '';
@@ -290,7 +295,9 @@ router.get('/:id/orders.csv', requireClubOwnerOrManager, async (req, res) => {
     }
 
     const orders = await Order.find(q).sort({ createdAt: -1 }).lean();
-    const csv = ordersToCsv(orders);
+    // Email del comprador solo con ?includeEmail=1 (por defecto, sin email ni teléfono)
+    const includeEmail = ['1', 'true'].includes(String(req.query.includeEmail || '').toLowerCase());
+    const csv = ordersToCsv(orders, { includeEmail });
 
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="orders_${clubId}.csv"`);
