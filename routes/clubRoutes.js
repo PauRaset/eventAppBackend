@@ -797,3 +797,4 @@ function requireClubAccessByParam(param = 'id') {
 
 module.exports = router;
 module.exports.requireClubAccessByParam = requireClubAccessByParam;
+module.exports.requireClubOwnerOrManager = requireClubOwnerOrManager; // equipo de puerta (doorStaffRoutes)
