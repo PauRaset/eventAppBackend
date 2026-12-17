@@ -4,6 +4,8 @@ const User = require('../models/User');
 const Notification = require('../models/Notification');
 const { sendPushNotificationToUser } = require('../utils/sendPushNotification');
 const UserClubPromotionProgress = require('../models/UserClubPromotionProgress');
+// Estado de seguimiento calculado (relación completa, solicitudes) sin cargar listas
+const { followState } = require('../utils/followState');
 // Nombres públicos: nunca nada derivado del teléfono (utils/publicName.js)
 const {
   publicUsername,
@@ -757,37 +759,23 @@ exports.removeFollower = async (req, res) => {
 exports.getUserStats = async (req, res) => {
   try {
     if (!isObjectId(req.params.id)) return res.status(404).json({ message: 'Usuario no encontrado' });
-    const u = await User.findById(req.params.id)
-      .select('followersCount followingCount followers following followRequestsReceived');
-    if (!u) return res.status(404).json({ message: 'Usuario no encontrado' });
 
-    // isFollowing por _id de Mongo: se resuelve antes quién consulta (el token
-    // puede traer el uid de Firebase; antes se comparaba ese uid con los _id
-    // del array y salía false aunque le siguiera). Mismo criterio que
-    // canViewSocialLists: la relación completa (en sus followers y en mi following).
+    // Quién consulta, por _id de Mongo (el token puede traer el uid de Firebase).
+    // Estado con utils/followState: relación COMPLETA para isFollowing y
+    // requestPending solo en un perfil privado (en uno público no hay nada que aceptar).
     const viewer = await resolveUserByKey(pickUserId(req));
-    const viewerId = viewer ? String(viewer._id) : null;
-    const targetId = String(u._id);
-
-    // Solicitud pendiente de quien consulta hacia este usuario (por _id de Mongo)
-    const requestPending = !!(
-      viewerId &&
-      (viewer.followRequestsSent?.some((f) => String(f) === targetId) ||
-        u.followRequestsReceived?.some((f) => String(f) === viewerId))
-    );
-    // Con solicitud pendiente todavía no le sigue
-    const isFollowing = !requestPending && !!(
-      viewerId &&
-      u.followers?.some((f) => String(f) === viewerId) &&
-      viewer.following?.some((f) => String(f) === targetId)
-    );
+    const st = await followState(viewer && viewer._id, req.params.id);
+    if (!st.exists) return res.status(404).json({ message: 'Usuario no encontrado' });
 
     res.json({
-      followers: u.followersCount ?? u.followers?.length ?? 0,
-      following: u.followingCount ?? u.following?.length ?? 0,
+      followers: st.followersCount,
+      following: st.followingCount,
+      followersCount: st.followersCount,
+      followingCount: st.followingCount,
       attending: 0, // el front calcula el grid y puede ajustar esto
-      isFollowing,
-      requestPending,
+      isFollowing: st.isFollowing,
+      requestPending: st.requestPending,
+      followsMe: st.followsMe,
     });
   } catch (err) {
     console.error('[getUserStats] err', err);

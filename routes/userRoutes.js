@@ -12,6 +12,7 @@ const { accessInfo } = require("../utils/accessType");
 const { ageInfo } = require("../utils/eventAge"); // minAge del evento (M1)
 const { eventAvailability } = require("../utils/stock");
 const { resolveViewer, privacyUpdateFromBody, canSee, visibilityOf, isAcceptedFollower } = require("../utils/privacy");
+const { followState } = require("../utils/followState"); // isFollowing/requestPending/followsMe del perfil
 // Nombres públicos: nunca nada derivado del teléfono (utils/publicName.js)
 const {
   publicUsername,
@@ -987,6 +988,8 @@ router.get("/:id", optionalAnyAuth, async (req, res) => {
       locationVisibility === "public" ||
       (locationVisibility === "followers" && isAcceptedFollower(viewer, user))
     ));
+    // Estado de seguimiento calculado (sin listas): botón Seguir/Solicitado/Siguiendo
+    const rel = await followState(viewer && viewer._id, user._id);
 
     // Attendances: contamos eventos donde el usuario aparece en `attendees`
     let attendancesCount = 0;
@@ -1013,6 +1016,9 @@ router.get("/:id", optionalAnyAuth, async (req, res) => {
       attendancesCount,
       isPrivate: !!user.isPrivate,
       canViewContent,
+      isFollowing: rel.isFollowing, // relación completa
+      requestPending: rel.requestPending, // solicitud mía pendiente (solo perfil privado)
+      followsMe: rel.followsMe, // este perfil me sigue
       privacySettings: {
         attendancesVisibility,
         momentsVisibility,

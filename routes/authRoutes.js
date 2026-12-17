@@ -6,7 +6,8 @@ const router = express.Router();
 const User = require("../models/User");
 const Event = require("../models/Event"); // <- para /me/attending
 const { accessInfo } = require("../utils/accessType");
-const { parseBooleanInput } = require("../utils/privacy"); // isPrivate en /update
+const { parseBooleanInput, resolveViewer, canSee } = require("../utils/privacy"); // isPrivate en /update; canViewContent en /:userId
+const { followState } = require("../utils/followState"); // isFollowing/requestPending/followsMe en /:userId
 const { ageInfo } = require("../utils/eventAge"); // minAge del evento (M1)
 const { eventAvailability } = require("../utils/stock");
 const { publicGuestListField } = require("../utils/publicGuestList");
@@ -962,7 +963,10 @@ router.get("/:userId", anyAuth, ensureUserId, async (req, res) => {
     }
 
     // Cualquier otro: solo lo público. Nunca email, teléfono, firebaseUid,
-    // listas de seguidores/seguidos ni solicitudes.
+    // listas de seguidores/seguidos ni solicitudes. Sí los campos CALCULADOS
+    // de privacidad y seguimiento (los mismos que GET /api/users/:id).
+    const privacyViewer = await resolveViewer(req);
+    const rel = await followState(privacyViewer && privacyViewer._id, user._id);
     const base = process.env.BACKEND_URL || `${req.protocol}://${req.get("host")}`;
     const pic = user.profilePicture || null;
     const avatarUrl = !pic
@@ -980,6 +984,10 @@ router.get("/:userId", anyAuth, ensureUserId, async (req, res) => {
       followersCount: user.followersCount ?? (user.followers || []).length,
       followingCount: user.followingCount ?? (user.following || []).length,
       isPrivate: !!user.isPrivate,
+      canViewContent: canSee(privacyViewer, user, "profile"),
+      isFollowing: rel.isFollowing,
+      requestPending: rel.requestPending,
+      followsMe: rel.followsMe,
     });
   } catch (error) {
     res.status(500).json({ message: "Error al obtener el usuario" });
