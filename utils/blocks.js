@@ -59,7 +59,8 @@ async function blockUser(meId, targetId) {
       ],
     }),
   ]);
-  return { added: modified(r) };
+  const counts = await recountFollowCounts(meId, targetId);
+  return { added: modified(r), ...counts };
 }
 
 async function unblockUser(meId, targetId) {
@@ -67,7 +68,26 @@ async function unblockUser(meId, targetId) {
     { _id: oid(meId), 'blockedUsers.user': oid(targetId) },
     { $pull: { blockedUsers: { user: oid(targetId) } } }
   );
-  return { removed: modified(r) };
+  const counts = await recountFollowCounts(meId, targetId);
+  return { removed: modified(r), ...counts };
+}
+
+/**
+ * Contadores = tamaño real de las listas de los DOS usuarios (como el borrado
+ * de cuenta). El $inc de removeFollowEdge falla con contadores desfasados o
+ * ausentes (usuarios antiguos: -1). -> { followersCount, followingCount } de meId
+ */
+async function recountFollowCounts(meId, targetId) {
+  await User.collection.updateMany({ _id: { $in: [oid(meId), oid(targetId)] } }, [
+    {
+      $set: {
+        followersCount: { $size: { $ifNull: ['$followers', []] } },
+        followingCount: { $size: { $ifNull: ['$following', []] } },
+      },
+    },
+  ]);
+  const me = await User.findById(meId).select('followersCount followingCount').lean();
+  return { followersCount: Number(me?.followersCount || 0), followingCount: Number(me?.followingCount || 0) };
 }
 
 /** Ids (string) de las cuentas suspendidas por moderación (índice parcial: pocas). */

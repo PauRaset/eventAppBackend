@@ -134,8 +134,8 @@ router.post('/:id/block', anyAuth, ensureUserId, blockLimiter, async (req, res) 
   try {
     const t = await blockTarget(req, res);
     if (t.error) return;
-    const { added } = await blockUser(req.user.id, t.targetId);
-    return res.json({ ok: true, blocked: true, changed: added });
+    const { added, followersCount, followingCount } = await blockUser(req.user.id, t.targetId);
+    return res.json({ ok: true, blocked: true, changed: added, followersCount, followingCount });
   } catch (e) {
     console.error('[POST /users/:id/block] error:', e?.message || e);
     return res.status(500).json({ ok: false, reason: 'server_error' });
@@ -146,8 +146,8 @@ router.delete('/:id/block', anyAuth, ensureUserId, blockLimiter, async (req, res
   try {
     const t = await blockTarget(req, res);
     if (t.error) return;
-    const { removed } = await unblockUser(req.user.id, t.targetId);
-    return res.json({ ok: true, blocked: false, changed: removed });
+    const { removed, followersCount, followingCount } = await unblockUser(req.user.id, t.targetId);
+    return res.json({ ok: true, blocked: false, changed: removed, followersCount, followingCount });
   } catch (e) {
     console.error('[DELETE /users/:id/block] error:', e?.message || e);
     return res.status(500).json({ ok: false, reason: 'server_error' });
