@@ -216,6 +216,23 @@ router.get('/', async (req, res) => {
 });
 
 /* ======================= Reporting ======================= */
+const { eventBelongsToClub } = require('../utils/clubEvents');
+
+/**
+ * ?eventId= opcional: debe ser un ObjectId de un evento de ESTE club (mismo
+ * criterio que el check-in). -> { eventId } | { eventId: null } | { error } (404)
+ */
+async function eventIdFromQuery(req) {
+  const raw = req.query.eventId;
+  if (raw === undefined || raw === '') return { eventId: null };
+  const eventId = String(raw);
+  if (!HEX24.test(eventId) || !EventModel) return { error: true };
+  const ev = await EventModel.findById(eventId).select('_id club clubId createdBy').lean();
+  if (!ev || !(await eventBelongsToClub(ev, req.club))) return { error: true };
+  return { eventId };
+}
+const EVENT_NOT_FOUND = { error: 'event_not_found', message: 'Evento no encontrado en este club' };
+
 router.get('/:id/orders', requireClubOwnerOrManager, async (req, res) => {
   try {
     const clubId = req.params.id;
@@ -223,6 +240,10 @@ router.get('/:id/orders', requireClubOwnerOrManager, async (req, res) => {
 
     const q = { clubId };
     if (status) q.status = status;
+    // Solo los pedidos de un evento del club (opcional)
+    const ev = await eventIdFromQuery(req);
+    if (ev.error) return res.status(404).json(EVENT_NOT_FOUND);
+    if (ev.eventId) q.eventId = ev.eventId;
 
     if (from || to) {
       q.createdAt = {};
@@ -257,6 +278,10 @@ router.get('/:id/orders.csv', requireClubOwnerOrManager, async (req, res) => {
 
     const q = { clubId };
     if (status) q.status = status;
+    // Solo los pedidos de un evento del club (opcional)
+    const ev = await eventIdFromQuery(req);
+    if (ev.error) return res.status(404).json(EVENT_NOT_FOUND);
+    if (ev.eventId) q.eventId = ev.eventId;
 
     if (from || to) {
       q.createdAt = {};
