@@ -968,6 +968,39 @@ async function _logCheckin(entry) {
  *   }
  */
 
+/**
+ * Check-in (portal-datos), SOLO informativo para el portero, si existen:
+ *  - ticketIndex / ticketCount: «1 de 2» entre las entradas del mismo pedido
+ *    (orden de emisión; consulta por eventId + orderId: índice eventId);
+ *  - promoterName: nombre del promotor de una entrada de lista (además del código).
+ * Nunca cambia el resultado del check-in: ante cualquier error, {}.
+ */
+async function _checkinOrderFields(ticket) {
+  try {
+    const out = {};
+    const [siblings, promoter] = await Promise.all([
+      ticket.orderId
+        ? Ticket.find({ eventId: String(ticket.eventId || ""), orderId: ticket.orderId }).select("_id").sort({ _id: 1 }).lean()
+        : null,
+      ticket.promoterId
+        ? require("./models/Promoter").findById(ticket.promoterId).select("name").lean()
+        : null,
+    ]);
+    if (siblings && siblings.length) {
+      const i = siblings.findIndex((t) => String(t._id) === String(ticket._id));
+      if (i !== -1) {
+        out.ticketIndex = i + 1;
+        out.ticketCount = siblings.length;
+      }
+    }
+    if (promoter && promoter.name) out.promoterName = promoter.name;
+    return out;
+  } catch (e) {
+    console.warn("[checkin] datos del pedido no disponibles:", e?.message || e);
+    return {};
+  }
+}
+
 app.post("/api/checkin", checkinLimiter, async (req, res) => {
   try {
     // ---------- Autenticación: ¿qué club escanea? ----------
@@ -1009,7 +1042,7 @@ app.post("/api/checkin", checkinLimiter, async (req, res) => {
     // b) Existe la entrada
     const ticket = await Ticket.findOne({ serial })
       // ownerUserId/assignedTo*/claimedByUserId: solo para minorAge (M1)
-      .select("_id eventId orderId ticketTypeId serial status checkedInAt channel promoterCode ownerUserId assignedToUserId assignedToName claimedByUserId")
+      .select("_id eventId orderId ticketTypeId serial status checkedInAt channel promoterCode promoterId ownerUserId assignedToUserId assignedToName claimedByUserId")
       .lean();
     if (!ticket) {
       await _logCheckin({ ticketId: null, eventId: scanEventId, clubId: scanClubId, result: "invalid", scannedBy });
@@ -1088,6 +1121,9 @@ app.post("/api/checkin", checkinLimiter, async (req, res) => {
       ...(ticket.promoterCode ? { promoterCode: ticket.promoterCode } : {}),
     };
 
+    // ticketIndex/ticketCount y promoterName (solo si existen; nunca cambian el resultado)
+    const orderFields = await _checkinOrderFields(ticket);
+
     const duplicateBody = (t) => ({
       ok: false,
       reason: "duplicate",
@@ -1095,6 +1131,9 @@ app.post("/api/checkin", checkinLimiter, async (req, res) => {
       checkedInAt: t?.checkedInAt || null,
       buyerName,
       ...listFields,
+      ...orderFields,
+      // Primer escaneo válido: checkedInAt se fija UNA vez (issued -> checked_in atómico)
+      ...(t?.checkedInAt ? { firstScannedAt: t.checkedInAt } : {}),
     });
 
     // g) Ya usada
@@ -1147,6 +1186,7 @@ app.post("/api/checkin", checkinLimiter, async (req, res) => {
       tierName: tier?.name || orderTierName || "",
       eventTitle,
       ...listFields,
+      ...orderFields, // ticketIndex/ticketCount, promoterName (si existen)
       // Menor de 18 el día del evento: minorAge (+ ageRestricted si no llega a la
       // edad mínima del evento). Solo campos nuevos; el check-in ya está hecho.
       ...(await _checkinAgeFields(ticket, ev)),
