@@ -195,6 +195,7 @@ app.use((err, _req, res, next) => {
 // Equipo de puerta: un token de puerta SOLO vale en /api/checkin, /api/checkin/events
 // y /api/door/*. En cualquier otra ruta -> 403 (ver utils/doorAuth).
 const doorAuthUtils = require("./utils/doorAuth");
+const { resolveClubSession } = require("./utils/clubSession"); // check-in con la sesión del panel
 app.use(doorAuthUtils.doorTokenGuard);
 
 // ===== Seguridad producción =====
@@ -830,9 +831,12 @@ async function _resolveScanner(key) {
 }
 
 /**
- * Quién escanea: x-scanner-key (exactamente como antes; si llega, manda la clave)
- * o, sin clave, un token de puerta válido (staff activo, mismo tokenVersion).
- * -> { club, legacy, scannedBy } | null. scannedBy se guarda en CheckInLog.
+ * Quién escanea. Prioridad: clave > token de puerta > sesión del panel del club.
+ *  - x-scanner-key: exactamente como antes (si llega, manda la clave).
+ *  - token de puerta válido (staff activo, mismo tokenVersion): su club.
+ *  - sesión del panel (dueño o manager, mismo criterio que /clubs/:id/orders):
+ *    su club (clubId en query/body si tiene varios).
+ * -> { club, legacy, scannedBy } | { error, reason } | null. scannedBy va a CheckInLog.
  */
 async function _resolveCheckinScanner(req) {
   const key = _scannerKeyFromReq(req);
@@ -841,12 +845,17 @@ async function _resolveCheckinScanner(req) {
     return s ? { ...s, scannedBy: { type: "key" } } : null;
   }
   const door = await doorAuthUtils.resolveDoorSession(req);
-  if (!door) return null;
-  return {
-    club: door.club,
-    legacy: false,
-    scannedBy: { type: "door", staffId: door.staff._id, name: door.staff.name },
-  };
+  if (door) {
+    return {
+      club: door.club,
+      legacy: false,
+      scannedBy: { type: "door", staffId: door.staff._id, name: door.staff.name },
+    };
+  }
+  const session = await resolveClubSession(req);
+  if (!session) return null;
+  if (session.error) return session;
+  return { club: session.club, legacy: false, scannedBy: { type: "club", name: session.user.name } };
 }
 
 /**
@@ -965,6 +974,9 @@ app.post("/api/checkin", checkinLimiter, async (req, res) => {
     const scanner = await _resolveCheckinScanner(req);
     if (!scanner) {
       return res.status(401).json({ ok: false, reason: "unauthorized" });
+    }
+    if (scanner.error) {
+      return res.status(scanner.error).json({ ok: false, reason: scanner.reason });
     }
     const scannedBy = scanner.scannedBy; // solo para CheckInLog
     const scanClubId = scanner.club ? String(scanner.club._id) : null;
@@ -1183,14 +1195,17 @@ async function _clubEventsFilter(club) {
 }
 
 // GET /api/checkin/events -> eventos del club para que el portero elija cuál escanea.
-// Misma autenticación y rate limit que POST /api/checkin (clave del club o token de
-// puerta: solo eventos del club de ese portero); la clave global legacy no vale
+// Misma autenticación y rate limit que POST /api/checkin (clave del club, token de
+// puerta o sesión del panel: solo eventos de ese club); la clave global legacy no vale
 // (para listar eventos hace falta saber qué club es).
 app.get("/api/checkin/events", checkinLimiter, async (req, res) => {
   try {
-    const scanner = await _resolveCheckinScanner(req); // clave del club o token de puerta (su club)
+    const scanner = await _resolveCheckinScanner(req); // clave, token de puerta o sesión del club
     if (!scanner) {
       return res.status(401).json({ ok: false, reason: "unauthorized" });
+    }
+    if (scanner.error) {
+      return res.status(scanner.error).json({ ok: false, reason: scanner.reason });
     }
     if (scanner.legacy) {
       return res.status(400).json({ ok: false, reason: "legacy_key_not_supported" });
