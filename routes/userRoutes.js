@@ -11,7 +11,8 @@ const Event = require("../models/Event");
 const { accessInfo } = require("../utils/accessType");
 const { ageInfo } = require("../utils/eventAge"); // minAge del evento (M1)
 const { eventAvailability } = require("../utils/stock");
-const { resolveViewer, privacyUpdateFromBody, canSee, visibilityOf, isAcceptedFollower } = require("../utils/privacy");
+const { resolveViewer, privacyUpdateFromBody, canSee, visibilityOf, isAcceptedFollower, isBlocked } = require("../utils/privacy");
+const { cleanBio } = require("../utils/bio"); // bio: máx. 150, sin HTML
 const { followState } = require("../utils/followState"); // isFollowing/requestPending/followsMe del perfil
 const { acceptAllPendingFollowRequests } = require("../controllers/socialController");
 
@@ -521,6 +522,7 @@ router.get("/me", anyAuth, ensureUserId, async (req, res) => {
       wUser: u.wUser || "",
       profilePicture: u.profilePicture || "",
       profilePictureUrl: absUrlFromUpload(req, avatarRaw),
+      bio: u.bio || "",
       isPrivate: !!u.isPrivate,
       privacySettings: u.privacySettings || {},
       attendancesVisibility: u.attendancesVisibility || u.privacySettings?.attendancesVisibility || "followers",
@@ -559,6 +561,11 @@ function sanitizeProfileUpdate(body = {}) {
   const set = {};
   for (const k of ["username", "entName", "wUser"]) {
     if (typeof body[k] !== "undefined") set[k] = body[k];
+  }
+  if (typeof body.bio !== "undefined") {
+    const bio = cleanBio(body.bio);
+    if (bio.error) return { error: { status: 400, body: bio.error } };
+    set.bio = bio.value;
   }
   const privacy = privacyUpdateFromBody(body);
   if (privacy.error) return { error: privacy.error };
@@ -600,6 +607,7 @@ async function updateMeHandler(req, res) {
       entName: user.entName || "",
       wUser: user.wUser || "",
       role: user.role || null,
+      bio: user.bio || "",
       isPrivate: !!user.isPrivate,
       privacySettings: user.privacySettings || {},
       attendancesVisibility: user.attendancesVisibility || user.privacySettings?.attendancesVisibility || "followers",
@@ -972,7 +980,7 @@ router.get("/:id", optionalAnyAuth, async (req, res) => {
       // Incluimos posibles campos sociales si existen (arrays o counters)
       .select(
         // phoneNumber: solo para detectar usernames sacados del teléfono; nunca se devuelve
-        "username displayName phoneNumber profilePicture followers following followersCount followingCount firebaseUid isPrivate privacySettings attendancesVisibility momentsVisibility locationVisibility"
+        "username displayName phoneNumber profilePicture bio suspendedAt followers following followersCount followingCount firebaseUid isPrivate privacySettings attendancesVisibility momentsVisibility locationVisibility"
       )
       .lean();
 
@@ -1030,6 +1038,8 @@ router.get("/:id", optionalAnyAuth, async (req, res) => {
       displayName: user.displayName ? (isOwner ? user.displayName : publicDisplayName(user)) : "",
       profilePicture: user.profilePicture || null,
       avatarUrl: absUrlFromUpload(req, user.profilePicture),
+      // La bio se ve siempre, también en un perfil privado (como en Instagram)
+      bio: user.bio || "",
       followersCount,
       followingCount,
       attendancesCount,

@@ -6,7 +6,9 @@ const router = express.Router();
 const User = require("../models/User");
 const Event = require("../models/Event"); // <- para /me/attending
 const { accessInfo } = require("../utils/accessType");
-const { parseBooleanInput, resolveViewer, canSee } = require("../utils/privacy"); // isPrivate en /update; canViewContent en /:userId
+const { parseBooleanInput, resolveViewer, canSee, isBlocked } = require("../utils/privacy"); // isPrivate en /update; canViewContent en /:userId
+const { cleanBio } = require("../utils/bio"); // bio: máx. 150, sin HTML
+const { blockedIdSet } = require("../utils/blocks"); // búsqueda: sin bloqueados
 const { followState } = require("../utils/followState"); // isFollowing/requestPending/followsMe en /:userId
 const { acceptAllPendingFollowRequests } = require("../controllers/socialController"); // privado -> público
 const { ageInfo } = require("../utils/eventAge"); // minAge del evento (M1)
@@ -441,9 +443,11 @@ router.put("/update", anyAuth, ensureUserId, async (req, res) => {
       user.instagram = val;
     }
 
-    // Bio: texto libre controlado por cliente
+    // Bio: máx. 150 caracteres, sin HTML, sin espacios sobrantes (utils/bio.js)
     if (typeof bio === 'string') {
-      user.bio = bio;
+      const cleaned = cleanBio(bio);
+      if (cleaned.error) return res.status(400).json(cleaned.error);
+      user.bio = cleaned.value;
     }
 
     // isPrivate: true/"true" -> true, false/"false" -> false; cualquier otro
@@ -992,6 +996,7 @@ router.get("/:userId", anyAuth, ensureUserId, async (req, res) => {
       displayName: publicDisplayName(user),
       profilePicture: pic,
       avatarUrl,
+      bio: user.bio || "", // se ve siempre, también en un perfil privado
       followersCount: user.followersCount ?? (user.followers || []).length,
       followingCount: user.followingCount ?? (user.following || []).length,
       isPrivate: !!user.isPrivate,
