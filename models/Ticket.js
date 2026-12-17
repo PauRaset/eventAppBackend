@@ -47,5 +47,7 @@ const TicketSchema = new mongoose.Schema({
 // "Mis entradas": búsquedas por propietario y por email del comprador
 TicketSchema.index({ ownerUserId: 1, createdAt: -1 });
 TicketSchema.index({ email: 1, createdAt: -1 });
+// Entradas de un pedido (emisión, check-in «1 de 2», reembolsos, borrado de cuenta)
+TicketSchema.index({ orderId: 1 });
 
 module.exports = mongoose.model('Ticket', TicketSchema);

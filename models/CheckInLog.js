@@ -25,4 +25,7 @@ const CheckInLogSchema = new mongoose.Schema({
   },
 }, { timestamps: true });
 
+// Resumen de check-ins del portal: { clubId, result: 'ok', ts entre fechas }
+CheckInLogSchema.index({ clubId: 1, result: 1, ts: -1 });
+
 module.exports = mongoose.model('CheckInLog', CheckInLogSchema);
