@@ -14,6 +14,10 @@ const OrderSchema = new mongoose.Schema(
     phone:     { type: String, default: null },
     email:     { type: String, default: null, index: true },
     buyerName: { type: String, default: '' },
+    // Cuenta eliminada (POST /api/users/me/delete): sin nombre, email ni teléfono;
+    // buyerRef agrupa las compras de la misma persona sin saber quién era.
+    buyerRef:     { type: String, default: null },
+    anonymizedAt: { type: Date, default: null },
     // Compra web sin cuenta (/direct): el comprador marcó "Declaro tener <N>
     // años o más". Cuándo y qué edad declaró (la del evento, o 18 si el tramo
     // lleva alcohol). null en compras desde la app (allí se comprueba la edad).

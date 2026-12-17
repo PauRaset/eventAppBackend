@@ -5,6 +5,9 @@ const TicketSchema = new mongoose.Schema({
   orderId: { type: mongoose.Schema.Types.ObjectId, ref: 'Order' },
   ownerUserId: { type: String, default: null },
   email: { type: String, default: null },
+  // Cuenta eliminada: sin propietario en la app ni email; el QR sigue valiendo
+  buyerRef:     { type: String, default: null },
+  anonymizedAt: { type: Date, default: null },
   ticketTypeId: { type: String, default: null },
   serial: { type: String, unique: true, index: true }, // ej. NV-7F3K-92
   tokenHash: { type: String, unique: true, index: true }, // hash del token

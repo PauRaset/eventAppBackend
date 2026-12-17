@@ -163,6 +163,33 @@ const userSchema = new mongoose.Schema(
       default: [],
     },
 
+    // ---- Bloqueos (POST/DELETE /api/users/:id/block) ----
+    // A quién he bloqueado yo. «Quién me ha bloqueado» se consulta por el índice
+    // blockedUsers.user. Las dos direcciones cuentan: utils/privacy.js isBlocked.
+    blockedUsers: {
+      type: [
+        {
+          _id: false,
+          user: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+          at: { type: Date, default: Date.now },
+        },
+      ],
+      default: [],
+    },
+
+    // ---- Preferencias de push (GET/PATCH /api/users/me/notification-prefs) ----
+    // Solo deciden si se ENVÍA el push; la notificación dentro de la app se crea
+    // igual. Las de entradas no tienen preferencia: siempre activas.
+    notificationPrefs: {
+      follows: { type: Boolean, default: true },
+      photoReactions: { type: Boolean, default: true },
+      newEventPhotos: { type: Boolean, default: true },
+      promotions: { type: Boolean, default: true },
+    },
+
+    // ---- Moderación (POST /api/admin/reports/:id/resolve suspend_user) ----
+    suspendedAt: { type: Date, default: null },
+
     // ---- Reset / creación de contraseña (nuevo) ----
     resetPasswordToken: { type: String, index: true },
     resetPasswordExpires: { type: Date },
@@ -208,6 +235,7 @@ userSchema.index({ followersCount: 1 });
 userSchema.index({ followingCount: 1 });
 userSchema.index({ followRequestsReceived: 1 });
 userSchema.index({ followRequestsSent: 1 });
+userSchema.index({ "blockedUsers.user": 1 }); // quién me ha bloqueado
 // Username sin distinguir mayúsculas (disponibilidad / unicidad en utils/onboarding.js).
 // NO único todavía: antes hay que revisar los duplicados (scripts/findDuplicateUsernames.js).
 userSchema.index(
