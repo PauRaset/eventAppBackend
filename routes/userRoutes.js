@@ -1039,15 +1039,13 @@ router.get("/:id", optionalAnyAuth, async (req, res) => {
     // Estado de seguimiento calculado (sin listas): botón Seguir/Solicitado/Siguiendo
     const rel = await followState(viewer && viewer._id, user._id);
 
-    // Attendances: contamos eventos donde el usuario aparece en `attendees`
+    // Attendances: contamos eventos donde el usuario aparece en `attendees`.
+    // El número se ve SIEMPRE (como seguidores/seguidos), también con
+    // canSeeAttendances / canViewContent false: solo se oculta el detalle
+    // (GET /:id/attending sigue dando 403). Es solo un número: ni ids ni fechas.
     let attendancesCount = 0;
     try {
-      // Si el perfil es privado, ocultamos el contador a terceros (solo dueño).
-      if (canSeeAttendances) {
-        attendancesCount = await Event.countDocuments({ attendees: user._id });
-      } else {
-        attendancesCount = 0;
-      }
+      attendancesCount = await Event.countDocuments({ attendees: user._id });
     } catch (_) {
       attendancesCount = 0;
     }
