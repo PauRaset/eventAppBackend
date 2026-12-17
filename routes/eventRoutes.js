@@ -2086,7 +2086,45 @@ router.get("/map", optionalUserId, async (req, res) => {
       minAge: 1, // ageInfo
     };
 
-    const events = await Event.find(filter, projection).lean();
+    // Una sola consulta: el evento + el nombre del club (mismo criterio que
+    // /my-tickets/full: Club por event.club; si no, el nombre público del
+    // creador). De club y creador solo salen los campos del nombre; el
+    // teléfono se usa únicamente para descartar nombres sacados de él.
+    const events = await Event.aggregate([
+      { $match: filter },
+      { $project: { ...projection, club: 1, createdBy: 1 } },
+      { $lookup: { from: Club.collection.name, localField: "club", foreignField: "_id", as: "_club" } },
+      { $lookup: { from: User.collection.name, localField: "createdBy", foreignField: "_id", as: "_creator" } },
+      {
+        $addFields: {
+          _clubName: { $arrayElemAt: ["$_club.name", 0] },
+          _creator: {
+            $let: {
+              vars: { u: { $arrayElemAt: ["$_creator", 0] } },
+              in: {
+                $cond: [
+                  { $ifNull: ["$$u._id", false] },
+                  {
+                    _id: "$$u._id",
+                    username: "$$u.username",
+                    entityName: "$$u.entityName",
+                    entName: "$$u.entName",
+                    displayName: "$$u.displayName",
+                    phoneNumber: "$$u.phoneNumber",
+                  },
+                  null,
+                ],
+              },
+            },
+          },
+        },
+      },
+      { $project: { _club: 0 } },
+    ]);
+    const clubNameOf = (e) =>
+      (typeof e._clubName === "string" && e._clubName.trim()) ||
+      (e._creator ? publicDisplayName(e._creator) : "") ||
+      "";
     const viewerId = await resolveViewerId(req); // una sola consulta, para iAttend
 
     const result = events.map((e) => ({
@@ -2105,6 +2143,7 @@ router.get("/map", optionalUserId, async (req, res) => {
         ? e.categories
         : parseCategoriesMaybe(e.categories),
       clubId: e.clubId,
+      clubName: clubNameOf(e), // Club o, si no hay, nombre público del creador
       ...attendanceInfo(e, viewerId), // attendeesCount (como antes) + iAttend (false sin sesión)
       ...accessInfo(e),
       ...ageInfo(e), // minAge (sin el campo = 18)
