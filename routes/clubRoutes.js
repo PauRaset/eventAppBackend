@@ -308,6 +308,66 @@ router.get('/:id/orders.csv', requireClubOwnerOrManager, async (req, res) => {
   }
 });
 
+/* =================== Check-ins por evento y portero =================== */
+const DAY_RX = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * GET /api/clubs/:id/checkins/summary?from=YYYY-MM-DD&to=YYYY-MM-DD
+ * -> { total, byEvent: [{ eventId, title, checkins, byStaff: [{ name, type, checkins }] }] }
+ * Entradas y apuntados de lista escaneados con éxito (CheckInLog result 'ok'; una
+ * entrada solo puede tener uno) en este club. byStaff por scannedBy: nombre del
+ * portero o de la sesión del club; type 'key' (clave del escáner) sin nombre;
+ * los registros anteriores a scannedBy van con name y type null.
+ * Una sola agregación (con $lookup del título), sin N+1.
+ */
+router.get('/:id/checkins/summary', requireClubOwnerOrManager, async (req, res) => {
+  try {
+    const { from, to } = req.query;
+    if ((from && !DAY_RX.test(String(from))) || (to && !DAY_RX.test(String(to)))) {
+      return res.status(400).json({ error: 'invalid_date', message: 'from/to con formato YYYY-MM-DD' });
+    }
+    const match = { clubId: String(req.club._id), result: 'ok' };
+    if (from || to) {
+      match.ts = {};
+      if (from) match.ts.$gte = new Date(`${from}T00:00:00.000Z`);
+      if (to) match.ts.$lte = new Date(`${to}T23:59:59.999Z`);
+    }
+    const CheckInLog = require('../models/CheckInLog');
+    const rows = await CheckInLog.aggregate([
+      { $match: match },
+      {
+        $group: {
+          _id: { eventId: '$eventId', name: { $ifNull: ['$scannedBy.name', null] }, type: { $ifNull: ['$scannedBy.type', null] } },
+          checkins: { $sum: 1 },
+        },
+      },
+      { $sort: { checkins: -1 } },
+      {
+        $group: {
+          _id: '$_id.eventId',
+          checkins: { $sum: '$checkins' },
+          byStaff: { $push: { name: '$_id.name', type: '$_id.type', checkins: '$checkins' } },
+        },
+      },
+      // Título: eventId (String en CheckInLog) -> ObjectId para usar el índice _id de events
+      { $addFields: { eventOid: { $convert: { input: '$_id', to: 'objectId', onError: null, onNull: null } } } },
+      { $lookup: { from: 'events', localField: 'eventOid', foreignField: '_id', as: 'ev' } },
+      { $project: { checkins: 1, byStaff: 1, title: { $ifNull: [{ $arrayElemAt: ['$ev.title', 0] }, ''] } } },
+      { $sort: { checkins: -1 } },
+    ]);
+    const byEvent = rows.map((r) => ({
+      eventId: r._id,
+      title: r.title || '',
+      checkins: r.checkins,
+      byStaff: r.byStaff,
+    }));
+    return res.json({ total: byEvent.reduce((n, e) => n + e.checkins, 0), byEvent });
+  } catch (e) {
+    console.error('GET /clubs/:id/checkins/summary error:', e?.message || e);
+    return res.status(500).json({ error: 'server_error' });
+  }
+});
+
 /* =================== Reembolso =================== */
 
 /**
