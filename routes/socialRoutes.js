@@ -9,6 +9,7 @@ const {
   cancelFollowRequest,
   acceptFollowRequest,
   rejectFollowRequest,
+  listFollowRequests,
   getFollowers,
   getFollowing,
   getFollowersPage,
@@ -66,6 +67,9 @@ router.delete('/users/:id/follow', anyAuthWithId, unfollowUser); // dejar de seg
 router.delete('/users/:id/follow-request', anyAuthWithId, cancelFollowRequest); // cancelar mi solicitud
 
 // ---- Follow Requests (private profiles) ----
+// Solicitudes recibidas pendientes de quien consulta (paginado: limit, cursor)
+router.get('/follow/requests', anyAuthWithId, listFollowRequests);
+// Aceptar (idempotente: si ya me sigue, 200) y rechazar (idempotente)
 router.post('/follow/requests/:id/accept', anyAuthWithId, acceptFollowRequest);
 router.post('/follow/requests/:id/reject', anyAuthWithId, rejectFollowRequest);
 
