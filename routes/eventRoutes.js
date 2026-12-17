@@ -1806,6 +1806,36 @@ router.get("/mine", anyAuth, ensureUserId, async (req, res) => {
 
     const events = docs.map((doc) => doc.toObject());
 
+    // Resumen de la lista de cada evento que la tenga: UNA agregación para todos
+    // (mismo criterio que las estadísticas de promotores: apuntados = entradas de
+    // lista issued + checked_in; checkedIn = checked_in)
+    const withList = events.filter((e) => e.guestList && e.guestList.enabled === true);
+    const listCounts = new Map();
+    if (withList.length) {
+      const rows = await Ticket.aggregate([
+        {
+          $match: {
+            eventId: { $in: withList.map((e) => String(e._id)) },
+            channel: "list",
+            status: { $in: ["issued", "checked_in"] },
+          },
+        },
+        {
+          $group: {
+            _id: "$eventId",
+            signedUp: { $sum: 1 },
+            checkedIn: { $sum: { $cond: [{ $eq: ["$status", "checked_in"] }, 1, 0] } },
+          },
+        },
+      ]);
+      for (const r of rows) listCounts.set(String(r._id), r);
+    }
+    const guestListSummaryOf = (event) => {
+      if (!(event.guestList && event.guestList.enabled === true)) return {};
+      const c = listCounts.get(String(event._id));
+      return { guestListSummary: { enabled: true, signedUp: c ? c.signedUp : 0, checkedIn: c ? c.checkedIn : 0 } };
+    };
+
     const formattedEvents = events.map((event) => {
       const photos = approvedOnly(event.photos)
         .map((p) => toPhotoTileAbs(req, p, req.user?.id || null))
@@ -1813,6 +1843,7 @@ router.get("/mine", anyAuth, ensureUserId, async (req, res) => {
 
       return {
         ...event,
+        ...guestListSummaryOf(event), // solo eventos con lista: { enabled, signedUp, checkedIn }
         imageUrl: absUrlFromUpload(req, event.image),
         ...accessInfo(event), // accessType + requiresTicket (la app no interpreta precios)
         ...ageInfo(event), // minAge (sin el campo = 18)
