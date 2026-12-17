@@ -1269,6 +1269,7 @@ app.use("/api/public", publicPromoterRoutes); // página pública del promotor (
 app.use("/api/admin/fees", adminFeeRoutes); // 404 si NV_ADMIN_TOKEN no está definida
 app.use("/api/social", socialRoutes);
 app.use("/api/config", configRoutes);
+app.use("/api/door", require("./routes/doorRoutes")); // login del equipo de puerta
 
 // Payments: endpoints para links directos de compra (compat)
 if (paymentRoutes) {
