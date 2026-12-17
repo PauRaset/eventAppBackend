@@ -192,6 +192,11 @@ app.use((err, _req, res, next) => {
   return next(err);
 });
 
+// Equipo de puerta: un token de puerta SOLO vale en /api/checkin, /api/checkin/events
+// y /api/door/*. En cualquier otra ruta -> 403 (ver utils/doorAuth).
+const doorAuthUtils = require("./utils/doorAuth");
+app.use(doorAuthUtils.doorTokenGuard);
+
 // ===== Seguridad producción =====
 app.use(
   helmet({
@@ -784,7 +789,8 @@ function _scannerKeyFromReq(req) {
   return typeof k === "string" ? k.trim() : "";
 }
 
-// 120 peticiones/min por clave de scanner (sin clave -> por IP).
+// 120 peticiones/min por clave de scanner; con token de puerta, 120/min POR PORTERO
+// (dos porteros no comparten límite); sin ninguno de los dos -> por IP.
 // La clave se hashea para no guardarla en claro en el store del limiter.
 const checkinLimiter = rateLimit({
   windowMs: 60 * 1000,
@@ -794,6 +800,8 @@ const checkinLimiter = rateLimit({
   keyGenerator: (req) => {
     const key = _scannerKeyFromReq(req);
     if (key) return "sk:" + crypto.createHash("sha256").update(key).digest("hex");
+    const door = doorAuthUtils.verifyDoorToken(doorAuthUtils.extractDoorToken(req));
+    if (door) return "door:" + String(door.staffId);
     return "ip:" + (rateLimit.ipKeyGenerator ? rateLimit.ipKeyGenerator(req.ip) : req.ip);
   },
   handler: (_req, res) => res.status(429).json({ ok: false, reason: "rate_limited" }),
@@ -819,6 +827,26 @@ async function _resolveScanner(key) {
     }
   }
   return null;
+}
+
+/**
+ * Quién escanea: x-scanner-key (exactamente como antes; si llega, manda la clave)
+ * o, sin clave, un token de puerta válido (staff activo, mismo tokenVersion).
+ * -> { club, legacy, scannedBy } | null. scannedBy se guarda en CheckInLog.
+ */
+async function _resolveCheckinScanner(req) {
+  const key = _scannerKeyFromReq(req);
+  if (key) {
+    const s = await _resolveScanner(key);
+    return s ? { ...s, scannedBy: { type: "key" } } : null;
+  }
+  const door = await doorAuthUtils.resolveDoorSession(req);
+  if (!door) return null;
+  return {
+    club: door.club,
+    legacy: false,
+    scannedBy: { type: "door", staffId: door.staff._id, name: door.staff.name },
+  };
 }
 
 /**
@@ -934,10 +962,11 @@ async function _logCheckin(entry) {
 app.post("/api/checkin", checkinLimiter, async (req, res) => {
   try {
     // ---------- Autenticación: ¿qué club escanea? ----------
-    const scanner = await _resolveScanner(_scannerKeyFromReq(req));
+    const scanner = await _resolveCheckinScanner(req);
     if (!scanner) {
       return res.status(401).json({ ok: false, reason: "unauthorized" });
     }
+    const scannedBy = scanner.scannedBy; // solo para CheckInLog
     const scanClubId = scanner.club ? String(scanner.club._id) : null;
     if (scanner.legacy) {
       console.warn(
@@ -961,7 +990,7 @@ app.post("/api/checkin", checkinLimiter, async (req, res) => {
 
     // a) Firma del token (sin BD)
     if (!verifyToken(token, serial)) {
-      await _logCheckin({ ticketId: null, eventId: scanEventId, clubId: scanClubId, result: "bad_signature" });
+      await _logCheckin({ ticketId: null, eventId: scanEventId, clubId: scanClubId, result: "bad_signature", scannedBy });
       return res.status(400).json({ ok: false, reason: "bad_signature" });
     }
 
@@ -971,13 +1000,13 @@ app.post("/api/checkin", checkinLimiter, async (req, res) => {
       .select("_id eventId orderId ticketTypeId serial status checkedInAt channel promoterCode ownerUserId assignedToUserId assignedToName claimedByUserId")
       .lean();
     if (!ticket) {
-      await _logCheckin({ ticketId: null, eventId: scanEventId, clubId: scanClubId, result: "invalid" });
+      await _logCheckin({ ticketId: null, eventId: scanEventId, clubId: scanClubId, result: "invalid", scannedBy });
       return res.status(404).json({ ok: false, reason: "invalid" });
     }
 
     const ticketEventId = String(ticket.eventId || "");
     const logTicket = (result) =>
-      _logCheckin({ ticketId: ticket._id, eventId: ticketEventId, clubId: scanClubId, result });
+      _logCheckin({ ticketId: ticket._id, eventId: ticketEventId, clubId: scanClubId, result, scannedBy });
 
     // c) Estado: reembolsada
     if (ticket.status === "refunded") {
@@ -1154,11 +1183,12 @@ async function _clubEventsFilter(club) {
 }
 
 // GET /api/checkin/events -> eventos del club para que el portero elija cuál escanea.
-// Misma autenticación y rate limit que POST /api/checkin; la clave global legacy no vale
+// Misma autenticación y rate limit que POST /api/checkin (clave del club o token de
+// puerta: solo eventos del club de ese portero); la clave global legacy no vale
 // (para listar eventos hace falta saber qué club es).
 app.get("/api/checkin/events", checkinLimiter, async (req, res) => {
   try {
-    const scanner = await _resolveScanner(_scannerKeyFromReq(req));
+    const scanner = await _resolveCheckinScanner(req); // clave del club o token de puerta (su club)
     if (!scanner) {
       return res.status(401).json({ ok: false, reason: "unauthorized" });
     }
