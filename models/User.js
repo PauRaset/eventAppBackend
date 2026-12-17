@@ -713,7 +713,17 @@ userSchema.statics.findOrCreateSpectatorDetailed = async function (uid, phone) {
       }
     }
 
-    // 3) Crear (atómico)
+    // 3) Crear (atómico). Nunca para un uid cuya cuenta se ha eliminado (o se
+    //    está eliminando): POST /api/users/me/delete. Sin esto, una petición de
+    //    la app entre el borrado en Mongo y en Firebase crearía una cuenta vacía.
+    if (attempt === 0) {
+      const DeletedAccount = require("./DeletedAccount");
+      if (await DeletedAccount.isDeletedUid(firebaseUid)) {
+        const err = new Error("findOrCreateSpectator: cuenta eliminada");
+        err.code = "ACCOUNT_DELETED";
+        throw err;
+      }
+    }
     const _id = new mongoose.Types.ObjectId();
     const insert = {
       _id,

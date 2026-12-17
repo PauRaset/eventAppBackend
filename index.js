@@ -1253,6 +1253,7 @@ app.post("/api/registration/requests", (req, res, next) => {
 });
 
 app.use("/api/auth", authRoutes);
+app.use("/api/users", require("./routes/accountRoutes")); // ajustes de cuenta: borrar, bloquear, preferencias, push-token
 app.use("/api/users", userRoutes);
 app.use("/api/events", guestListRoutes); // antes de eventRoutes; solo /:id/guest-list-config
 app.use("/api/events", eventRoutes);
