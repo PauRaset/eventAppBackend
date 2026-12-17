@@ -2,6 +2,20 @@ const mongoose = require("mongoose");
 const bcrypt = require("bcryptjs");
 const { neutralAlias } = require("../utils/publicName");
 
+/* Visibilidad de asistencias por defecto (decisión de producto, opción B):
+   - CUENTAS NUEVAS: 'public' (raíz y privacySettings).
+   - Usuarios existentes que no la tienen guardada: 'followers', como siempre
+     (sin migración). Por eso el default es una función: Mongoose también
+     aplica los defaults al LEER un documento antiguo sin el campo (y el
+     pre-save lo guardaría); con isNew solo los documentos nuevos reciben
+     'public'. Los upserts (findOrCreateSpectatorDetailed) lo ponen explícito.
+   El perfil privado (isPrivate) sigue mandando: utils/privacy.js canSee. */
+const NEW_ACCOUNT_ATTENDANCES_VISIBILITY = "public";
+const LEGACY_ATTENDANCES_VISIBILITY = "followers";
+function attendancesVisibilityDefault() {
+  return this && this.isNew === true ? NEW_ACCOUNT_ATTENDANCES_VISIBILITY : LEGACY_ATTENDANCES_VISIBILITY;
+}
+
 // Esquema compatible con login clásico + Firebase (teléfono)
 const userSchema = new mongoose.Schema(
   {
@@ -29,7 +43,7 @@ const userSchema = new mongoose.Schema(
       attendancesVisibility: {
         type: String,
         enum: ["public", "followers", "private"],
-        default: "followers",
+        default: attendancesVisibilityDefault, // cuentas nuevas: 'public'
       },
       momentsVisibility: {
         type: String,
@@ -46,7 +60,7 @@ const userSchema = new mongoose.Schema(
     attendancesVisibility: {
       type: String,
       enum: ["public", "followers", "private"],
-      default: "followers",
+      default: attendancesVisibilityDefault, // cuentas nuevas: 'public'
       index: true,
     },
 
@@ -149,6 +163,33 @@ const userSchema = new mongoose.Schema(
       default: [],
     },
 
+    // ---- Bloqueos (POST/DELETE /api/users/:id/block) ----
+    // A quién he bloqueado yo. «Quién me ha bloqueado» se consulta por el índice
+    // blockedUsers.user. Las dos direcciones cuentan: utils/privacy.js isBlocked.
+    blockedUsers: {
+      type: [
+        {
+          _id: false,
+          user: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+          at: { type: Date, default: Date.now },
+        },
+      ],
+      default: [],
+    },
+
+    // ---- Preferencias de push (GET/PATCH /api/users/me/notification-prefs) ----
+    // Solo deciden si se ENVÍA el push; la notificación dentro de la app se crea
+    // igual. Las de entradas no tienen preferencia: siempre activas.
+    notificationPrefs: {
+      follows: { type: Boolean, default: true },
+      photoReactions: { type: Boolean, default: true },
+      newEventPhotos: { type: Boolean, default: true },
+      promotions: { type: Boolean, default: true },
+    },
+
+    // ---- Moderación (POST /api/admin/reports/:id/resolve suspend_user) ----
+    suspendedAt: { type: Date, default: null },
+
     // ---- Reset / creación de contraseña (nuevo) ----
     resetPasswordToken: { type: String, index: true },
     resetPasswordExpires: { type: Date },
@@ -194,6 +235,9 @@ userSchema.index({ followersCount: 1 });
 userSchema.index({ followingCount: 1 });
 userSchema.index({ followRequestsReceived: 1 });
 userSchema.index({ followRequestsSent: 1 });
+userSchema.index({ "blockedUsers.user": 1 }); // quién me ha bloqueado
+// Cuentas suspendidas (pocas): índice parcial, solo las que tienen fecha
+userSchema.index({ suspendedAt: 1 }, { partialFilterExpression: { suspendedAt: { $type: "date" } } });
 // Username sin distinguir mayúsculas (disponibilidad / unicidad en utils/onboarding.js).
 // NO único todavía: antes hay que revisar los duplicados (scripts/findDuplicateUsernames.js).
 userSchema.index(
@@ -671,9 +715,26 @@ userSchema.statics.findOrCreateSpectatorDetailed = async function (uid, phone) {
       }
     }
 
-    // 3) Crear (atómico)
+    // 3) Crear (atómico). Nunca para un uid cuya cuenta se ha eliminado (o se
+    //    está eliminando): POST /api/users/me/delete. Sin esto, una petición de
+    //    la app entre el borrado en Mongo y en Firebase crearía una cuenta vacía.
+    if (attempt === 0) {
+      const DeletedAccount = require("./DeletedAccount");
+      if (await DeletedAccount.isDeletedUid(firebaseUid)) {
+        const err = new Error("findOrCreateSpectator: cuenta eliminada");
+        err.code = "ACCOUNT_DELETED";
+        throw err;
+      }
+    }
     const _id = new mongoose.Types.ObjectId();
-    const insert = { _id, username: neutralAlias(_id), role: "spectator" };
+    const insert = {
+      _id,
+      username: neutralAlias(_id),
+      role: "spectator",
+      // Cuenta nueva: asistencias públicas (en un upsert el default no sabe que es nueva)
+      attendancesVisibility: NEW_ACCOUNT_ATTENDANCES_VISIBILITY,
+      "privacySettings.attendancesVisibility": NEW_ACCOUNT_ATTENDANCES_VISIBILITY,
+    };
     if (phoneNumber) insert.phoneNumber = phoneNumber;
     try {
       const res = await User.findOneAndUpdate(

@@ -11,6 +11,23 @@ const Event = require("../models/Event");
 const { accessInfo } = require("../utils/accessType");
 const { ageInfo } = require("../utils/eventAge"); // minAge del evento (M1)
 const { eventAvailability } = require("../utils/stock");
+const { resolveViewer, privacyUpdateFromBody, canSee, visibilityOf, isAcceptedFollower, isBlocked } = require("../utils/privacy");
+const { cleanBio } = require("../utils/bio"); // bio: máx. 150, sin HTML
+const { followState } = require("../utils/followState"); // isFollowing/requestPending/followsMe del perfil
+const { acceptAllPendingFollowRequests } = require("../controllers/socialController");
+
+/**
+ * De privado a público: se aceptan las solicitudes pendientes. El cambio de
+ * privacidad ya está guardado: si esto falla no se responde con error (las
+ * que queden se pueden aceptar a mano y, en un perfil público, seguir es directo).
+ */
+async function acceptPendingOnPublic(userId) {
+  try {
+    await acceptAllPendingFollowRequests(userId);
+  } catch (e) {
+    console.error("[privacy] no se pudieron aceptar las solicitudes pendientes:", e?.message || e);
+  }
+}
 // Nombres públicos: nunca nada derivado del teléfono (utils/publicName.js)
 const {
   publicUsername,
@@ -155,6 +172,10 @@ async function ensureUserId(req, res, next) {
       req.user = { id: user._id.toString() };
       return next();
     } catch (err) {
+      // Cuenta eliminada (o eliminándose): ese uid ya no tiene cuenta
+      if (err && err.code === "ACCOUNT_DELETED") {
+        return res.status(401).json({ error: "account_deleted", message: "Esta cuenta se ha eliminado" });
+      }
       // El token ya es válido: un fallo aquí es del servidor (503, no 401)
       console.error("[ensureUserId] error:", err);
       return res.status(503).json({ error: "service_unavailable", message: "No se pudo resolver el usuario. Inténtalo de nuevo" });
@@ -505,6 +526,7 @@ router.get("/me", anyAuth, ensureUserId, async (req, res) => {
       wUser: u.wUser || "",
       profilePicture: u.profilePicture || "",
       profilePictureUrl: absUrlFromUpload(req, avatarRaw),
+      bio: u.bio || "",
       isPrivate: !!u.isPrivate,
       privacySettings: u.privacySettings || {},
       attendancesVisibility: u.attendancesVisibility || u.privacySettings?.attendancesVisibility || "followers",
@@ -524,66 +546,42 @@ router.get("/me", anyAuth, ensureUserId, async (req, res) => {
 
 /* -------------------------------------------------------------
    PATCH/PUT /api/users/me  (actualiza perfil)
-   Campos permitidos: username, entName, wUser, isPrivate y privacidad.
+   Campos permitidos: username, entName, wUser, isPrivate y privacidad
+   ($set parcial: solo los que llegan; un valor inválido -> 400 sin tocar nada).
    `role` NO: el rol solo lo fija el backend en sus flujos (alta, aprobación
    de un club desde el admin del registro). Si llega, se ignora en silencio
    (sin error, para no romper clientes antiguos). Antes se aceptaba y
    cualquiera podía ponerse role "club".
 ------------------------------------------------------------- */
-function normalizeVisibility(value, fallback = "followers") {
-  const raw = (value || fallback).toString().toLowerCase().trim();
-  if (["public", "followers", "private"].includes(raw)) return raw;
-  return fallback;
-}
-
-function sanitizeProfileUpdate(body) {
-  const allowed = ["username", "entName", "wUser", "isPrivate"];
-  const out = {};
-
-  for (const k of allowed) {
-    if (typeof body[k] !== "undefined") out[k] = body[k];
+/**
+ * Cambios del perfil que llegan en el body, SOLO esos (para un $set parcial):
+ * username, entName, wUser, isPrivate y las visibilidades (raíz o
+ * privacySettings). Antes, guardar una sola visibilidad devolvía las otras
+ * dos a su valor por defecto y cualquier valor raro se convertía en el
+ * defecto. Ahora un valor inválido -> 400 y no se toca nada.
+ * -> { set } | { error: { status, body } }
+ */
+function sanitizeProfileUpdate(body = {}) {
+  const set = {};
+  for (const k of ["username", "entName", "wUser"]) {
+    if (typeof body[k] !== "undefined") set[k] = body[k];
   }
-
-  const incomingPrivacy = body.privacySettings && typeof body.privacySettings === "object"
-    ? body.privacySettings
-    : {};
-
-  const attendancesVisibility = normalizeVisibility(
-    body.attendancesVisibility || incomingPrivacy.attendancesVisibility,
-    "followers"
-  );
-  const momentsVisibility = normalizeVisibility(
-    body.momentsVisibility || incomingPrivacy.momentsVisibility,
-    "followers"
-  );
-  const locationVisibility = normalizeVisibility(
-    body.locationVisibility || incomingPrivacy.locationVisibility,
-    "private"
-  );
-
-  if (
-    typeof body.attendancesVisibility !== "undefined" ||
-    typeof body.momentsVisibility !== "undefined" ||
-    typeof body.locationVisibility !== "undefined" ||
-    body.privacySettings
-  ) {
-    out.attendancesVisibility = attendancesVisibility;
-    out.momentsVisibility = momentsVisibility;
-    out.locationVisibility = locationVisibility;
-    out.privacySettings = {
-      attendancesVisibility,
-      momentsVisibility,
-      locationVisibility,
-    };
+  if (typeof body.bio !== "undefined") {
+    const bio = cleanBio(body.bio);
+    if (bio.error) return { error: { status: 400, body: bio.error } };
+    set.bio = bio.value;
   }
-
-  return out;
+  const privacy = privacyUpdateFromBody(body);
+  if (privacy.error) return { error: privacy.error };
+  return { set: { ...set, ...privacy.set } };
 }
 
 // Mismo manejador para PATCH y PUT /api/users/me
 async function updateMeHandler(req, res) {
   try {
-    const update = sanitizeProfileUpdate(req.body);
+    const parsed = sanitizeProfileUpdate(req.body || {});
+    if (parsed.error) return res.status(parsed.error.status).json(parsed.error.body);
+    const update = parsed.set;
 
     // Username: solo si cambia. Espectadores: formato del alta (se guarda en
     // minúsculas). Todos: único sin distinguir mayúsculas (409 username_taken).
@@ -595,8 +593,16 @@ async function updateMeHandler(req, res) {
       if (check.unchanged) delete update.username;
       else update.username = check.value;
     }
-    const user = await User.findByIdAndUpdate(req.user.id, update, { new: true }).lean();
+    // ¿Pasa de privado a público? (para aceptar después sus solicitudes pendientes)
+    const wasPrivate = update.isPrivate === false
+      ? !!(await User.findById(req.user.id).select("isPrivate").lean())?.isPrivate
+      : false;
+    // $set parcial: solo lo que ha llegado (sin nada que cambiar, se lee tal cual)
+    const user = Object.keys(update).length
+      ? await User.findByIdAndUpdate(req.user.id, { $set: update }, { new: true, runValidators: true }).lean()
+      : await User.findById(req.user.id).lean();
     if (!user) return res.status(404).json({ message: "Usuario no encontrado" });
+    if (wasPrivate && !user.isPrivate) await acceptPendingOnPublic(user._id);
 
     return res.json({
       _id: user._id,
@@ -605,6 +611,7 @@ async function updateMeHandler(req, res) {
       entName: user.entName || "",
       wUser: user.wUser || "",
       role: user.role || null,
+      bio: user.bio || "",
       isPrivate: !!user.isPrivate,
       privacySettings: user.privacySettings || {},
       attendancesVisibility: user.attendancesVisibility || user.privacySettings?.attendancesVisibility || "followers",
@@ -683,38 +690,23 @@ async function resolveUserByAnyId(id) {
   return User.findOne(userKeyFilter(id)).lean();
 }
 
-async function resolveViewerMongoId(req) {
-  if (req.user && req.user.id) return String(req.user.id);
-
-  const firebaseUid = req.firebaseUser && req.firebaseUser.uid
-    ? String(req.firebaseUser.uid)
-    : '';
-
-  if (!firebaseUid) return '';
-
-  const viewer = await User.findOne({ firebaseUid }).select('_id').lean();
-  return viewer?._id ? String(viewer._id) : '';
+// Privacidad de perfiles: TODO pasa por utils/privacy.js (canSee). Quien
+// consulta se resuelve siempre a su User de Mongo (resolveViewer), también con
+// token de Firebase (antes llegaba vacío y un seguidor no veía lo de "solo
+// seguidores": Fallo A). Sin sesión no se ve el contenido de nadie.
+function isSameUser(viewer, target) {
+  return !!(viewer && target && String(viewer._id) === String(target._id));
 }
 
-function userFollowsTarget(viewerId, targetUser) {
-  if (!viewerId || !targetUser) return false;
-
-  const followers = Array.isArray(targetUser.followers) ? targetUser.followers : [];
-  return followers.some((id) => String(id) === String(viewerId));
-}
-
-function visibilityFor(targetUser, key, fallback) {
-  const nested = targetUser?.privacySettings && typeof targetUser.privacySettings === "object"
-    ? targetUser.privacySettings[key]
-    : null;
-  return normalizeVisibility(targetUser?.[key] || nested, fallback);
-}
-
-function canViewByVisibility({ visibility, isOwner, viewerId, targetUser }) {
-  if (isOwner) return true;
-  if (visibility === "public") return true;
-  if (visibility === "followers") return userFollowsTarget(viewerId, targetUser);
-  return false;
+/**
+ * Para quien consulta, este perfil «no existe» (404 como uno inexistente):
+ * hay un bloqueo entre los dos (cualquier dirección) o la cuenta está
+ * suspendida por moderación. El propio usuario siempre se ve.
+ */
+function hiddenProfile(viewer, target) {
+  if (!target || isSameUser(viewer, target)) return false;
+  if (target.suspendedAt) return true;
+  return !!viewer && isBlocked(viewer, target);
 }
 
 function rawPhotoValue(photo) {
@@ -751,23 +743,14 @@ router.get('/:id/moments', optionalAnyAuth, async (req, res) => {
     const target = await resolveUserByAnyId(req.params.id);
     if (!target) return res.status(404).json({ message: 'Usuario no encontrado' });
 
-    const viewerId = await resolveViewerMongoId(req);
+    // Sin sesión: 401. Con sesión: canSee(viewer, target, 'moments') o 403.
+    const viewer = await resolveViewer(req);
+    if (!viewer) return res.status(401).json({ message: 'Usuario no autenticado' });
+    if (hiddenProfile(viewer, target)) return res.status(404).json({ message: 'Usuario no encontrado' });
     const targetId = String(target._id);
-    const targetUid = target.firebaseUid ? String(target.firebaseUid) : '';
-    const viewerUid = req.firebaseUser && req.firebaseUser.uid ? String(req.firebaseUser.uid) : '';
-    const isOwner =
-      (viewerId && viewerId === targetId) ||
-      (viewerUid && targetUid && viewerUid === targetUid);
+    const isOwner = isSameUser(viewer, target);
 
-    const momentsVisibility = visibilityFor(target, "momentsVisibility", target.isPrivate ? "followers" : "public");
-    const canSeeMoments = canViewByVisibility({
-      visibility: momentsVisibility,
-      isOwner,
-      viewerId,
-      targetUser: target,
-    });
-
-    if (!canSeeMoments) {
+    if (!canSee(viewer, target, 'moments')) {
       return res.status(403).json({ message: 'Momentos privados' });
     }
 
@@ -789,6 +772,7 @@ router.get('/:id/moments', optionalAnyAuth, async (req, res) => {
       const photos = Array.isArray(event.photos) ? event.photos : [];
       for (const photo of photos) {
         if (!photo?.by || String(photo.by) !== targetId) continue;
+        if (photo.hiddenAt) continue; // oculta por moderación: para todos, también su autor
 
         const status = (photo.status || '').toString().toLowerCase();
         const validationResult = (photo.validationResult || '').toString().toLowerCase();
@@ -883,6 +867,7 @@ router.get('/:id/club-moments', optionalAnyAuth, async (req, res) => {
       const photos = Array.isArray(event.photos) ? event.photos : [];
 
       for (const photo of photos) {
+        if (photo?.hiddenAt) continue; // oculta por moderación
         const status = (photo.status || '').toString().toLowerCase();
         const validationResult = (photo.validationResult || '').toString().toLowerCase();
         const isApproved =
@@ -971,26 +956,15 @@ router.get('/:id/club-moments', optionalAnyAuth, async (req, res) => {
 router.get("/:id/attending", optionalAnyAuth, async (req, res) => {
   try {
     const user = await User.findOne(userKeyFilter(req.params.id))
-      .select("_id firebaseUid isPrivate followers privacySettings attendancesVisibility")
+      .select("_id firebaseUid isPrivate followers privacySettings attendancesVisibility suspendedAt")
       .lean();
     if (!user) return res.status(404).json({ message: "Usuario no encontrado" });
 
-    // Privacy gate: si el perfil es privado, solo el dueño puede ver asistencias.
-    const viewerMongoId = req.user && req.user.id ? String(req.user.id) : "";
-    const viewerUid = req.firebaseUser && req.firebaseUser.uid ? String(req.firebaseUser.uid) : "";
-    const targetMongoId = String(user._id);
-    const targetUid = user.firebaseUid ? String(user.firebaseUid) : "";
-    const isOwner = (viewerMongoId && viewerMongoId === targetMongoId) || (viewerUid && targetUid && viewerUid === targetUid);
-
-    const attendancesVisibility = visibilityFor(user, "attendancesVisibility", user.isPrivate ? "followers" : "public");
-    const canSeeAttendances = canViewByVisibility({
-      visibility: attendancesVisibility,
-      isOwner,
-      viewerId: viewerMongoId,
-      targetUser: user,
-    });
-
-    if (!canSeeAttendances) {
+    // Sin sesión: 401. Con sesión: canSee(viewer, user, 'attendances') o 403.
+    const viewer = await resolveViewer(req);
+    if (!viewer) return res.status(401).json({ message: "Usuario no autenticado" });
+    if (hiddenProfile(viewer, user)) return res.status(404).json({ message: "Usuario no encontrado" });
+    if (!canSee(viewer, user, "attendances")) {
       return res.status(403).json({ message: "Asistencias privadas" });
     }
 
@@ -1025,17 +999,18 @@ router.get("/:id", optionalAnyAuth, async (req, res) => {
       // Incluimos posibles campos sociales si existen (arrays o counters)
       .select(
         // phoneNumber: solo para detectar usernames sacados del teléfono; nunca se devuelve
-        "username displayName phoneNumber profilePicture followers following followersCount followingCount firebaseUid isPrivate privacySettings attendancesVisibility momentsVisibility locationVisibility"
+        "username displayName phoneNumber profilePicture bio suspendedAt followers following followersCount followingCount firebaseUid isPrivate privacySettings attendancesVisibility momentsVisibility locationVisibility"
       )
       .lean();
 
     if (!user) return res.status(404).json({ message: "Usuario no encontrado" });
 
-    const viewerMongoId = req.user && req.user.id ? String(req.user.id) : "";
-    const viewerUid = req.firebaseUser && req.firebaseUser.uid ? String(req.firebaseUser.uid) : "";
-    const targetMongoId = String(user._id);
-    const targetUid = user.firebaseUid ? String(user.firebaseUid) : "";
-    const isOwner = (viewerMongoId && viewerMongoId === targetMongoId) || (viewerUid && targetUid && viewerUid === targetUid);
+    // Quien consulta (null sin sesión): los datos básicos se devuelven igual;
+    // el contenido (asistencias, momentos) según canSee (utils/privacy.js).
+    const viewer = await resolveViewer(req);
+    // Bloqueo (cualquier dirección) o cuenta suspendida: como si no existiera
+    if (hiddenProfile(viewer, user)) return res.status(404).json({ message: "Usuario no encontrado" });
+    const isOwner = isSameUser(viewer, user);
 
     // Followers/Following: soporta dos esquemas comunes
     // - arrays: user.followers / user.following
@@ -1048,25 +1023,29 @@ router.get("/:id", optionalAnyAuth, async (req, res) => {
       ? user.following.length
       : Number(user.followingCount || 0);
 
-    const attendancesVisibility = visibilityFor(user, "attendancesVisibility", user.isPrivate ? "followers" : "public");
-    const momentsVisibility = visibilityFor(user, "momentsVisibility", user.isPrivate ? "followers" : "public");
-    const locationVisibility = visibilityFor(user, "locationVisibility", "private");
-    const canSeeAttendances = canViewByVisibility({
-      visibility: attendancesVisibility,
-      isOwner,
-      viewerId: viewerMongoId,
-      targetUser: user,
-    });
+    const attendancesVisibility = visibilityOf(user, "attendancesVisibility");
+    const momentsVisibility = visibilityOf(user, "momentsVisibility");
+    const locationVisibility = visibilityOf(user, "locationVisibility");
+    // canViewContent: false -> la app enseña el aviso de "Perfil privado"
+    const canViewContent = canSee(viewer, user, "profile");
+    const canSeeAttendances = canSee(viewer, user, "attendances");
+    const canSeeMoments = canSee(viewer, user, "moments");
+    // "Dónde sales" (locationVisibility): solo el ajuste; no hay datos de ubicación.
+    // Mismas reglas que el resto (perfil privado: solo seguidores aceptados).
+    const canSeeLocation = isOwner || (canViewContent && (
+      locationVisibility === "public" ||
+      (locationVisibility === "followers" && isAcceptedFollower(viewer, user))
+    ));
+    // Estado de seguimiento calculado (sin listas): botón Seguir/Solicitado/Siguiendo
+    const rel = await followState(viewer && viewer._id, user._id);
 
-    // Attendances: contamos eventos donde el usuario aparece en `attendees`
+    // Attendances: contamos eventos donde el usuario aparece en `attendees`.
+    // El número se ve SIEMPRE (como seguidores/seguidos), también con
+    // canSeeAttendances / canViewContent false: solo se oculta el detalle
+    // (GET /:id/attending sigue dando 403). Es solo un número: ni ids ni fechas.
     let attendancesCount = 0;
     try {
-      // Si el perfil es privado, ocultamos el contador a terceros (solo dueño).
-      if (canSeeAttendances) {
-        attendancesCount = await Event.countDocuments({ attendees: user._id });
-      } else {
-        attendancesCount = 0;
-      }
+      attendancesCount = await Event.countDocuments({ attendees: user._id });
     } catch (_) {
       attendancesCount = 0;
     }
@@ -1078,28 +1057,24 @@ router.get("/:id", optionalAnyAuth, async (req, res) => {
       displayName: user.displayName ? (isOwner ? user.displayName : publicDisplayName(user)) : "",
       profilePicture: user.profilePicture || null,
       avatarUrl: absUrlFromUpload(req, user.profilePicture),
+      // La bio se ve siempre, también en un perfil privado (como en Instagram)
+      bio: user.bio || "",
       followersCount,
       followingCount,
       attendancesCount,
       isPrivate: !!user.isPrivate,
+      canViewContent,
+      isFollowing: rel.isFollowing, // relación completa
+      requestPending: rel.requestPending, // solicitud mía pendiente (solo perfil privado)
+      followsMe: rel.followsMe, // este perfil me sigue
       privacySettings: {
         attendancesVisibility,
         momentsVisibility,
         locationVisibility,
       },
       canSeeAttendances,
-      canSeeMoments: canViewByVisibility({
-        visibility: momentsVisibility,
-        isOwner,
-        viewerId: viewerMongoId,
-        targetUser: user,
-      }),
-      canSeeLocation: canViewByVisibility({
-        visibility: locationVisibility,
-        isOwner,
-        viewerId: viewerMongoId,
-        targetUser: user,
-      }),
+      canSeeMoments,
+      canSeeLocation,
     });
   } catch (err) {
     console.error("[GET /users/:id]", err);
@@ -1198,3 +1173,8 @@ router.get("/:id/avatar", async (req, res) => {
 });
 
 module.exports = router;
+// Mismos middlewares para routes/accountRoutes.js (ajustes de cuenta)
+module.exports.anyAuth = anyAuth;
+module.exports.ensureUserId = ensureUserId;
+module.exports.extractIdToken = extractIdToken;
+module.exports.absUrlFromUpload = absUrlFromUpload;

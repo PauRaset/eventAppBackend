@@ -7,6 +7,13 @@ const admin = require('../middlewares/firebaseAdmin');
 
 const Notification = require('../models/Notification');
 const User = require('../models/User');
+const { blockedIdSet } = require('../utils/blocks');
+
+/** Filtro: sin las notificaciones de usuarios con bloqueo (cualquier dirección). */
+async function notBlockedActors(userId) {
+  const ids = [...(await blockedIdSet(userId))];
+  return ids.length ? { actor: { $nin: ids.map((id) => new mongoose.Types.ObjectId(id)) } } : {};
+}
 
 const router = express.Router();
 
@@ -131,8 +138,10 @@ router.get('/', requireUser, async (req, res) => {
     const type = (req.query.type || '').toString().trim();
     const before = (req.query.before || '').toString().trim();
 
+    const hideBlocked = await notBlockedActors(req.user.id);
     const query = {
       user: req.user.id,
+      ...hideBlocked,
     };
 
     if (unreadOnly) query.read = false;
@@ -158,6 +167,7 @@ router.get('/', requireUser, async (req, res) => {
     const unreadCount = await Notification.countDocuments({
       user: req.user.id,
       read: false,
+      ...hideBlocked,
     });
 
     return res.json({
@@ -181,6 +191,7 @@ router.get('/unread-count', requireUser, async (req, res) => {
     const unreadCount = await Notification.countDocuments({
       user: req.user.id,
       read: false,
+      ...(await notBlockedActors(req.user.id)),
     });
 
     return res.json({ ok: true, unreadCount });

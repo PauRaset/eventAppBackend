@@ -29,7 +29,12 @@ function csvEscape(v) {
   return s;
 }
 
-function ordersToCsv(orders = []) {
+/**
+ * CSV de pedidos. includeEmail: el email del comprador solo si se pide
+ * (?includeEmail=1); por defecto la columna buyer_email va VACÍA (las columnas
+ * no se mueven). El CSV nunca lleva teléfono.
+ */
+function ordersToCsv(orders = [], { includeEmail = false } = {}) {
   const headers = [
     'order_id','created_at','status',
     'club_id','event_id',
@@ -42,7 +47,7 @@ function ordersToCsv(orders = []) {
 
   for (const o of orders) {
     const created = o.createdAt ? new Date(o.createdAt).toISOString() : '';
-    const email = o.email || '';
+    const email = includeEmail ? o.email || '' : '';
     const clubId = o.clubId || '';
     const eventId = o.eventId || '';
     const status = o.status || '';
@@ -216,6 +221,23 @@ router.get('/', async (req, res) => {
 });
 
 /* ======================= Reporting ======================= */
+const { eventBelongsToClub } = require('../utils/clubEvents');
+
+/**
+ * ?eventId= opcional: debe ser un ObjectId de un evento de ESTE club (mismo
+ * criterio que el check-in). -> { eventId } | { eventId: null } | { error } (404)
+ */
+async function eventIdFromQuery(req) {
+  const raw = req.query.eventId;
+  if (raw === undefined || raw === '') return { eventId: null };
+  const eventId = String(raw);
+  if (!HEX24.test(eventId) || !EventModel) return { error: true };
+  const ev = await EventModel.findById(eventId).select('_id club clubId createdBy').lean();
+  if (!ev || !(await eventBelongsToClub(ev, req.club))) return { error: true };
+  return { eventId };
+}
+const EVENT_NOT_FOUND = { error: 'event_not_found', message: 'Evento no encontrado en este club' };
+
 router.get('/:id/orders', requireClubOwnerOrManager, async (req, res) => {
   try {
     const clubId = req.params.id;
@@ -223,6 +245,10 @@ router.get('/:id/orders', requireClubOwnerOrManager, async (req, res) => {
 
     const q = { clubId };
     if (status) q.status = status;
+    // Solo los pedidos de un evento del club (opcional)
+    const ev = await eventIdFromQuery(req);
+    if (ev.error) return res.status(404).json(EVENT_NOT_FOUND);
+    if (ev.eventId) q.eventId = ev.eventId;
 
     if (from || to) {
       q.createdAt = {};
@@ -257,6 +283,10 @@ router.get('/:id/orders.csv', requireClubOwnerOrManager, async (req, res) => {
 
     const q = { clubId };
     if (status) q.status = status;
+    // Solo los pedidos de un evento del club (opcional)
+    const ev = await eventIdFromQuery(req);
+    if (ev.error) return res.status(404).json(EVENT_NOT_FOUND);
+    if (ev.eventId) q.eventId = ev.eventId;
 
     if (from || to) {
       q.createdAt = {};
@@ -265,7 +295,9 @@ router.get('/:id/orders.csv', requireClubOwnerOrManager, async (req, res) => {
     }
 
     const orders = await Order.find(q).sort({ createdAt: -1 }).lean();
-    const csv = ordersToCsv(orders);
+    // Email del comprador solo con ?includeEmail=1 (por defecto, sin email ni teléfono)
+    const includeEmail = ['1', 'true'].includes(String(req.query.includeEmail || '').toLowerCase());
+    const csv = ordersToCsv(orders, { includeEmail });
 
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="orders_${clubId}.csv"`);
@@ -273,6 +305,92 @@ router.get('/:id/orders.csv', requireClubOwnerOrManager, async (req, res) => {
   } catch (e) {
     console.error('GET /clubs/:id/orders.csv error:', e);
     res.status(500).send('server_error');
+  }
+});
+
+/* =================== Check-ins por evento y portero =================== */
+const DAY_RX = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * GET /api/clubs/:id/checkins/summary?from=YYYY-MM-DD&to=YYYY-MM-DD
+ * -> { total, byEvent: [{ eventId, title, checkins, byStaff: [{ name, type, checkins }] }] }
+ * Entradas y apuntados de lista escaneados con éxito (CheckInLog result 'ok'; una
+ * entrada solo puede tener uno) en este club. byStaff por scannedBy: nombre del
+ * portero o de la sesión del club; type 'key' (clave del escáner) sin nombre;
+ * los registros anteriores a scannedBy van con name y type null.
+ * Una sola agregación (con $lookup del título), sin N+1.
+ */
+router.get('/:id/checkins/summary', requireClubOwnerOrManager, async (req, res) => {
+  try {
+    const { from, to } = req.query;
+    if ((from && !DAY_RX.test(String(from))) || (to && !DAY_RX.test(String(to)))) {
+      return res.status(400).json({ error: 'invalid_date', message: 'from/to con formato YYYY-MM-DD' });
+    }
+    const match = { clubId: String(req.club._id), result: 'ok' };
+    if (from || to) {
+      match.ts = {};
+      if (from) match.ts.$gte = new Date(`${from}T00:00:00.000Z`);
+      if (to) match.ts.$lte = new Date(`${to}T23:59:59.999Z`);
+    }
+    const CheckInLog = require('../models/CheckInLog');
+    const rows = await CheckInLog.aggregate([
+      { $match: match },
+      {
+        $group: {
+          _id: { eventId: '$eventId', name: { $ifNull: ['$scannedBy.name', null] }, type: { $ifNull: ['$scannedBy.type', null] } },
+          checkins: { $sum: 1 },
+        },
+      },
+      { $sort: { checkins: -1 } },
+      {
+        $group: {
+          _id: '$_id.eventId',
+          checkins: { $sum: '$checkins' },
+          byStaff: { $push: { name: '$_id.name', type: '$_id.type', checkins: '$checkins' } },
+        },
+      },
+      // Título: eventId (String en CheckInLog) -> ObjectId para usar el índice _id de events
+      { $addFields: { eventOid: { $convert: { input: '$_id', to: 'objectId', onError: null, onNull: null } } } },
+      { $lookup: { from: 'events', localField: 'eventOid', foreignField: '_id', as: 'ev' } },
+      { $project: { checkins: 1, byStaff: 1, title: { $ifNull: [{ $arrayElemAt: ['$ev.title', 0] }, ''] } } },
+      { $sort: { checkins: -1 } },
+    ]);
+    const byEvent = rows.map((r) => ({
+      eventId: r._id,
+      title: r.title || '',
+      checkins: r.checkins,
+      byStaff: r.byStaff,
+    }));
+    return res.json({ total: byEvent.reduce((n, e) => n + e.checkins, 0), byEvent });
+  } catch (e) {
+    console.error('GET /clubs/:id/checkins/summary error:', e?.message || e);
+    return res.status(500).json({ error: 'server_error' });
+  }
+});
+
+/* =================== Fotos pendientes de moderar =================== */
+/**
+ * GET /api/clubs/:id/photos/pending-count -> { pending, byEvent: [{ eventId, pending }] }
+ * Fotos con status 'pending' de los eventos del club (mismo criterio que el
+ * check-in), sin contar las ocultadas por moderación. Una agregación.
+ */
+router.get('/:id/photos/pending-count', requireClubOwnerOrManager, async (req, res) => {
+  try {
+    if (!EventModel) return res.json({ pending: 0, byEvent: [] });
+    const { clubEventsFilter } = require('../utils/clubEvents');
+    const filter = await clubEventsFilter(req.club);
+    const isPending = { $and: [{ $eq: ['$$p.status', 'pending'] }, { $not: [{ $ifNull: ['$$p.hiddenAt', false] }] }] };
+    const rows = await EventModel.aggregate([
+      { $match: { $and: [filter, { 'photos.status': 'pending' }] } },
+      { $project: { pending: { $size: { $filter: { input: '$photos', as: 'p', cond: isPending } } } } },
+      { $match: { pending: { $gt: 0 } } },
+      { $sort: { pending: -1 } },
+    ]);
+    const byEvent = rows.map((r) => ({ eventId: String(r._id), pending: r.pending }));
+    return res.json({ pending: byEvent.reduce((n, e) => n + e.pending, 0), byEvent });
+  } catch (e) {
+    console.error('GET /clubs/:id/photos/pending-count error:', e?.message || e);
+    return res.status(500).json({ error: 'server_error' });
   }
 });
 
@@ -797,3 +915,6 @@ function requireClubAccessByParam(param = 'id') {
 
 module.exports = router;
 module.exports.requireClubAccessByParam = requireClubAccessByParam;
+module.exports.requireClubOwnerOrManager = requireClubOwnerOrManager; // equipo de puerta (doorStaffRoutes)
+module.exports.getCallerAccess = getCallerAccess; // check-in con sesión del club (utils/clubSession)
+module.exports.clubHasPerson = clubHasPerson;

@@ -14,6 +14,8 @@ node_modules/
 # Archivos subidos por usuarios (no son código)
 uploads/*
 !uploads/multerConfig.js
+# Fotos ocultadas por moderación (no se sirven)
+uploads_quarantine/
 
 # Copias de seguridad manuales
 *_copia*.js

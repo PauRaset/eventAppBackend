@@ -130,6 +130,8 @@ const requireEventAge = require("../middlewares/requireEventAge");
 const { eventAgeBlock, enforceAge, EVENT_AGE_FIELDS } = requireEventAge;
 const eventAge = require("../utils/eventAge");
 const { ageInfo } = eventAge;
+// Privacidad: attendeesCount/iAttend en los listados y canSee en los asistentes
+const { attendanceInfo, resolveViewerId, resolveViewer, canSee, withoutAttendees } = require("../utils/privacy");
 
 // Inicializa firebase-admin (y permite usar admin directamente)
 require("../middlewares/firebaseAdmin");
@@ -1596,6 +1598,7 @@ function isApprovedPhotoEntry(p) {
   if (!p) return false;
   if (typeof p === "string") return true; // legacy
   if (typeof p === "object") {
+    if (p.hiddenAt) return false; // oculta por moderación: para todos
     const st = String(p.status || "approved");
     return st === "approved";
   }
@@ -1608,26 +1611,14 @@ function approvedOnly(list) {
 
 /* -------------------------------------------------------------
    Normalizador público de usuario (para asistentes)
+   Solo se llama con asistentes que quien consulta PUEDE ver (canSee en
+   attendeesHandler): los demás ya no salen. Antes, los perfiles privados
+   salían como "priv_<hash>" sin nombre ni foto también para sus seguidores.
+   `private: false` se mantiene: para la app, private:true significa
+   "anónimo, sin nombre ni foto" (event_detail_screen.dart).
 ------------------------------------------------------------- */
 function shapePublicUser(req, u) {
   if (!u) return null;
-
-  // Cuenta privada: NO exponemos identidad (ni nombre, ni foto, ni id real).
-  // Enviamos un id OPACO (hash estable, no reversible al perfil) para que el
-  // cliente la coloque como "presencia" sin poder abrir su perfil.
-  if (u.isPrivate) {
-    const anonId =
-      "priv_" +
-      crypto.createHash("sha1").update(String(u._id)).digest("hex").slice(0, 12);
-    return {
-      id: anonId,
-      private: true,
-      username: "",
-      displayName: "",
-      profilePicture: null,
-      avatarUrl: null,
-    };
-  }
 
   // Nunca del teléfono: sin username (o derivado de él) -> alias neutro del _id
   const username = publicUsername(u);
@@ -1815,6 +1806,36 @@ router.get("/mine", anyAuth, ensureUserId, async (req, res) => {
 
     const events = docs.map((doc) => doc.toObject());
 
+    // Resumen de la lista de cada evento que la tenga: UNA agregación para todos
+    // (mismo criterio que las estadísticas de promotores: apuntados = entradas de
+    // lista issued + checked_in; checkedIn = checked_in)
+    const withList = events.filter((e) => e.guestList && e.guestList.enabled === true);
+    const listCounts = new Map();
+    if (withList.length) {
+      const rows = await Ticket.aggregate([
+        {
+          $match: {
+            eventId: { $in: withList.map((e) => String(e._id)) },
+            channel: "list",
+            status: { $in: ["issued", "checked_in"] },
+          },
+        },
+        {
+          $group: {
+            _id: "$eventId",
+            signedUp: { $sum: 1 },
+            checkedIn: { $sum: { $cond: [{ $eq: ["$status", "checked_in"] }, 1, 0] } },
+          },
+        },
+      ]);
+      for (const r of rows) listCounts.set(String(r._id), r);
+    }
+    const guestListSummaryOf = (event) => {
+      if (!(event.guestList && event.guestList.enabled === true)) return {};
+      const c = listCounts.get(String(event._id));
+      return { guestListSummary: { enabled: true, signedUp: c ? c.signedUp : 0, checkedIn: c ? c.checkedIn : 0 } };
+    };
+
     const formattedEvents = events.map((event) => {
       const photos = approvedOnly(event.photos)
         .map((p) => toPhotoTileAbs(req, p, req.user?.id || null))
@@ -1822,6 +1843,7 @@ router.get("/mine", anyAuth, ensureUserId, async (req, res) => {
 
       return {
         ...event,
+        ...guestListSummaryOf(event), // solo eventos con lista: { enabled, signedUp, checkedIn }
         imageUrl: absUrlFromUpload(req, event.image),
         ...accessInfo(event), // accessType + requiresTicket (la app no interpreta precios)
         ...ageInfo(event), // minAge (sin el campo = 18)
@@ -1856,6 +1878,7 @@ router.get("/mine", anyAuth, ensureUserId, async (req, res) => {
 router.get("/", optionalUserId, async (req, res) => {
   try {
     const events = await Event.find().populate("createdBy", "username phoneNumber profilePicture displayName").lean();
+    const viewerId = await resolveViewerId(req); // una sola consulta, para iAttend
 
     const formattedEvents = events.map((event) => {
       // normaliza fotos a objetos con url absoluta (manteniendo compatibilidad)
@@ -1864,7 +1887,9 @@ router.get("/", optionalUserId, async (req, res) => {
         .filter(Boolean);
 
       return {
-        ...event,
+        // Sin el array attendees (privacidad, fase B): solo attendeesCount + iAttend
+        ...withoutAttendees(event),
+        ...attendanceInfo(event, viewerId), // attendeesCount + iAttend (false sin sesión)
         imageUrl: absUrlFromUpload(req, event.image),
         ...accessInfo(event), // accessType + requiresTicket (la app no interpreta precios)
         ...ageInfo(event), // minAge (sin el campo = 18)
@@ -1895,14 +1920,20 @@ router.get("/", optionalUserId, async (req, res) => {
  * por evento (misma composición de helpers). La usa la página pública del
  * promotor (routes/publicPromoterRoutes.js). `event`: documento lean con
  * createdBy populado ("username phoneNumber profilePicture displayName").
+ * Privacidad: SIN el array `attendees` (ids de los asistentes; ni la web
+ * /p/[slug] ni la app lo leen); en su lugar attendeesCount e iAttend
+ * (viewerId: _id de Mongo de quien consulta; la página pública no tiene
+ * sesión -> iAttend false).
  */
-function formatEventCard(req, event) {
+function formatEventCard(req, event, viewerId = "") {
   const photos = approvedOnly(event.photos)
     .map((p) => toPhotoTileAbs(req, p, req.user?.id || null))
     .filter(Boolean);
 
+  const { attendees, ...rest } = event; // eslint-disable-line no-unused-vars
   return {
-    ...event,
+    ...rest,
+    ...attendanceInfo(event, viewerId), // attendeesCount + iAttend
     imageUrl: absUrlFromUpload(req, event.image),
     ...accessInfo(event), // accessType + requiresTicket (la app no interpreta precios)
     ...ageInfo(event), // minAge (sin el campo = 18)
@@ -1957,6 +1988,7 @@ router.get("/search", optionalUserId, async (req, res) => {
       .limit(40)
       .populate("createdBy", "username phoneNumber profilePicture displayName")
       .lean();
+    const viewerId = await resolveViewerId(req); // una sola consulta, para iAttend
 
     const formattedEvents = events.map((event) => {
       const photos = approvedOnly(event.photos)
@@ -1964,7 +1996,9 @@ router.get("/search", optionalUserId, async (req, res) => {
         .filter(Boolean);
 
       return {
-        ...event,
+        // Sin el array attendees (privacidad, fase B): solo attendeesCount + iAttend
+        ...withoutAttendees(event),
+        ...attendanceInfo(event, viewerId), // attendeesCount + iAttend (false sin sesión)
         imageUrl: absUrlFromUpload(req, event.image),
         ...accessInfo(event), // accessType + requiresTicket (la app no interpreta precios)
         ...ageInfo(event), // minAge (sin el campo = 18)
@@ -2052,7 +2086,46 @@ router.get("/map", optionalUserId, async (req, res) => {
       minAge: 1, // ageInfo
     };
 
-    const events = await Event.find(filter, projection).lean();
+    // Una sola consulta: el evento + el nombre del club (mismo criterio que
+    // /my-tickets/full: Club por event.club; si no, el nombre público del
+    // creador). De club y creador solo salen los campos del nombre; el
+    // teléfono se usa únicamente para descartar nombres sacados de él.
+    const events = await Event.aggregate([
+      { $match: filter },
+      { $project: { ...projection, club: 1, createdBy: 1 } },
+      { $lookup: { from: Club.collection.name, localField: "club", foreignField: "_id", as: "_club" } },
+      { $lookup: { from: User.collection.name, localField: "createdBy", foreignField: "_id", as: "_creator" } },
+      {
+        $addFields: {
+          _clubName: { $arrayElemAt: ["$_club.name", 0] },
+          _creator: {
+            $let: {
+              vars: { u: { $arrayElemAt: ["$_creator", 0] } },
+              in: {
+                $cond: [
+                  { $ifNull: ["$$u._id", false] },
+                  {
+                    _id: "$$u._id",
+                    username: "$$u.username",
+                    entityName: "$$u.entityName",
+                    entName: "$$u.entName",
+                    displayName: "$$u.displayName",
+                    phoneNumber: "$$u.phoneNumber",
+                  },
+                  null,
+                ],
+              },
+            },
+          },
+        },
+      },
+      { $project: { _club: 0 } },
+    ]);
+    const clubNameOf = (e) =>
+      (typeof e._clubName === "string" && e._clubName.trim()) ||
+      (e._creator ? publicDisplayName(e._creator) : "") ||
+      "";
+    const viewerId = await resolveViewerId(req); // una sola consulta, para iAttend
 
     const result = events.map((e) => ({
       _id: e._id,
@@ -2070,7 +2143,8 @@ router.get("/map", optionalUserId, async (req, res) => {
         ? e.categories
         : parseCategoriesMaybe(e.categories),
       clubId: e.clubId,
-      attendeesCount: Array.isArray(e.attendees) ? e.attendees.length : 0,
+      clubName: clubNameOf(e), // Club o, si no hay, nombre público del creador
+      ...attendanceInfo(e, viewerId), // attendeesCount (como antes) + iAttend (false sin sesión)
       ...accessInfo(e),
       ...ageInfo(e), // minAge (sin el campo = 18)
       ...eventAvailability(e), // soldOut + spotsLeft (sin consultas extra)
@@ -2086,35 +2160,52 @@ router.get("/map", optionalUserId, async (req, res) => {
 });
 
 /* ------------------------------------------------------------------
-   Devuelve asistentes
-   - ?full=1 -> lista plana de usuarios (frontend la admite)
-   - sin ?full -> { attendees: [...] } (compat)
-   - alias: /:id/attendees/populated -> fuerza full
+   Asistentes de un evento (la app: "ver asistentes")
+   - Requiere sesión (401 sin token). Mismo formato en las tres variantes
+     (?full=1, /populated y sin nada): { attendees, total, hidden }. La app
+     ya lee { attendees: [...] } en las tres (home_screen/event_detail_screen).
+   - Solo los asistentes que quien consulta puede ver según
+     canSee(viewer, asistente, 'attendances') (utils/privacy.js): perfil
+     privado y visibilidad de asistencias de cada uno. Los demás no salen
+     (ni como "priv_"): cuentan en hidden. total = asistentes con cuenta.
+   - Campos públicos de siempre (shapePublicUser): nunca teléfono ni email.
 ------------------------------------------------------------------- */
-async function attendeesHandler(req, res, forceFull = false) {
+// Lo que lee shapePublicUser (igual que antes) + lo que necesita canSee
+const ATTENDEE_FIELDS =
+  "username displayName profilePicture phoneNumber isPrivate attendancesVisibility privacySettings suspendedAt";
+
+async function attendeesHandler(req, res) {
   try {
     const id = req.params.id;
-    const full = forceFull || req.query.full === "1" || req.query.full === "true";
 
     if (!mongoose.isValidObjectId(id)) {
       return res.status(400).json({ message: "ID de evento inválido" });
     }
 
-    const event = await Event.findById(id)
-      .populate("attendees", "username displayName profilePicture phoneNumber isPrivate")
-      .lean();
-
+    const event = await Event.findById(id).select("_id attendees").lean();
     if (!event) return res.status(404).json({ message: "Evento no encontrado" });
 
-    const list = (event.attendees || []).map((u) => shapePublicUser(req, u)).filter(Boolean);
+    const viewer = await resolveViewer(req);
+    if (!viewer) return res.status(401).json({ message: "Usuario no autenticado" });
 
+    const ids = Array.isArray(event.attendees) ? event.attendees : [];
+    // followers: solo si incluye a quien consulta ($elemMatch), no el array entero
+    const users = ids.length
+      ? await User.find({ _id: { $in: ids } })
+          .select(ATTENDEE_FIELDS)
+          .select({ followers: { $elemMatch: { $eq: viewer._id } } })
+          .lean()
+      : [];
+    const byId = new Map(users.map((u) => [String(u._id), u]));
+    // Mismo orden que en el evento; cuentas borradas que siguen en el array: fuera
+    const existing = ids.map((x) => byId.get(String(x))).filter(Boolean);
+    const visible = existing.filter((u) => canSee(viewer, u, "attendances"));
 
-    if (full) {
-      // lista directa (frontend lo soporta)
-      return res.json(list);
-    }
-    // compat: objeto con clave attendees
-    return res.json({ attendees: list });
+    return res.json({
+      attendees: visible.map((u) => shapePublicUser(req, u)).filter(Boolean),
+      total: existing.length,
+      hidden: existing.length - visible.length,
+    });
   } catch (err) {
     console.error("[GET /events/:id/attendees] error:", err);
     res.status(500).json({ message: "Error obteniendo asistentes" });
@@ -3378,8 +3469,9 @@ router.get("/:id/tiers/admin", anyAuth, ensureUserId, async (req, res) => {
   }
 });
 
-router.get("/:id/attendees", (req, res) => attendeesHandler(req, res, false));
-router.get("/:id/attendees/populated", (req, res) => attendeesHandler(req, res, true));
+// Requieren sesión (privacidad): sin token 401
+router.get("/:id/attendees", anyAuth, ensureUserId, attendeesHandler);
+router.get("/:id/attendees/populated", anyAuth, ensureUserId, attendeesHandler);
 
 /* ------------------------------------------------------------------
    DETALLE DE EVENTO (público; calcula isOwner si hay usuario)
@@ -3475,9 +3567,13 @@ router.get("/:id", optionalUserId, async (req, res) => {
     // El portal lo obtiene en GET /api/events/:id/qr (solo quien gestiona el evento).
     const obj = event.toObject();
     delete obj.qrToken;
+    const viewerId = await resolveViewerId(req); // para iAttend
 
     const formattedEvent = {
-      ...obj,
+      // Sin el array attendees (privacidad, fase B): solo attendeesCount + iAttend
+      // (el portal usa attendeesCount en la página del evento)
+      ...withoutAttendees(obj),
+      ...attendanceInfo(obj, viewerId), // attendeesCount + iAttend (false sin sesión)
       imageUrl: absUrlFromUpload(req, obj.image),
       ...accessInfo(obj), // accessType + requiresTicket (la app no interpreta precios)
       ...ageInfo(obj), // minAge (sin el campo = 18)
@@ -3581,7 +3677,8 @@ router.post(
         (p) =>
           p &&
           typeof p === "object" &&
-          String(p.photoId || "") === String(photoId)
+          String(p.photoId || "") === String(photoId) &&
+          !p.hiddenAt // oculta por moderación: no se puede reaccionar ni firmar
       );
 
       if (idx === -1) {
@@ -3682,7 +3779,8 @@ router.post(
         (p) =>
           p &&
           typeof p === "object" &&
-          String(p.photoId || "") === String(photoId)
+          String(p.photoId || "") === String(photoId) &&
+          !p.hiddenAt // oculta por moderación: no se puede reaccionar ni firmar
       );
       if (idx === -1) {
         return res.status(404).json({ message: "Foto no encontrada" });
@@ -3760,7 +3858,8 @@ router.delete(
         (p) =>
           p &&
           typeof p === "object" &&
-          String(p.photoId || "") === String(photoId)
+          String(p.photoId || "") === String(photoId) &&
+          !p.hiddenAt // oculta por moderación: no se puede reaccionar ni firmar
       );
       if (idx === -1) {
         return res.status(404).json({ message: "Foto no encontrada" });
@@ -3819,6 +3918,7 @@ router.get("/:id/photos/moderation", anyAuth, ensureUserId, async (req, res) => 
 
     const filtered = all.filter((p) => {
       if (!p || typeof p !== "object") return false;
+      if (p.hiddenAt) return false; // oculta por moderación: tampoco en el panel
       const st = String(p.status || "approved");
       return st === status;
     });
@@ -4022,7 +4122,7 @@ router.get("/:id/photos/:photoId/file", anyAuth, ensureUserId, async (req, res) 
     }
 
     const photo = (event.photos || []).find(
-      (p) => p && typeof p === "object" && String(p.photoId || "") === String(photoId)
+      (p) => p && typeof p === "object" && String(p.photoId || "") === String(photoId) && !p.hiddenAt
     );
     if (!photo) {
       return res.status(404).json({ message: "Foto no encontrada" });
@@ -4329,6 +4429,10 @@ router.delete("/:id/photos/:pid?", anyAuth, ensureUserId, async (req, res) => {
       const uploadsRoot = path.join(ROOT, "uploads");
       if (abs.startsWith(uploadsRoot) && fs.existsSync(abs)) {
         fs.unlinkSync(abs);
+      }
+      // Foto ocultada por moderación: su archivo está en uploads_quarantine/
+      if (removedEntry && removedEntry.hiddenAt) {
+        await require("../utils/photoQuarantine").unlinkPhotoFiles(relPath);
       }
     } catch (e) {
       console.warn("[DELETE photo] no se pudo eliminar archivo físico:", e?.message || e);
@@ -4650,7 +4754,6 @@ router.post("/:id/attend", anyAuth, ensureUserId, requireOnboardingToAttend, asy
       try {
         const decoded = await admin.auth().verifyIdToken(firebaseToken);
         const uid = decoded.uid;
-        const phone = decoded.phone_number || decoded.phoneNumber || null;
 
         const db = admin.firestore();
         const docId = `${uid}_${eventId}`;
@@ -4660,7 +4763,9 @@ router.post("/:id/attend", anyAuth, ensureUserId, requireOnboardingToAttend, asy
           await docRef.set(
             {
               userId: uid,
-              userPhone: phone || null,
+              // Sin teléfono: antes se guardaba userPhone. Con merge, se borra
+              // también de los documentos antiguos al volver a escribirlos.
+              userPhone: admin.firestore.FieldValue.delete(),
               eventId,
               eventTitle: event.title || "",
               eventDate: event.date ? new Date(event.date) : null,
@@ -4683,10 +4788,11 @@ router.post("/:id/attend", anyAuth, ensureUserId, requireOnboardingToAttend, asy
       await syncPromotionAfterAttend({ userId, clubId, eventId });
     }
 
-    // 5) Responder (misma forma que antes: _id + lista de asistentes ya actualizada)
+    // 5) Responder: _id + número de asistentes y si voy (sin la lista de ids: fase B)
     return res.json({
       _id: after._id,
-      attendees,
+      attendeesCount: attendees.length,
+      iAttend: !!attendedNow,
     });
   } catch (error) {
     console.error("Error al alternar asistencia:", error);

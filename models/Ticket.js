@@ -5,6 +5,9 @@ const TicketSchema = new mongoose.Schema({
   orderId: { type: mongoose.Schema.Types.ObjectId, ref: 'Order' },
   ownerUserId: { type: String, default: null },
   email: { type: String, default: null },
+  // Cuenta eliminada: sin propietario en la app ni email; el QR sigue valiendo
+  buyerRef:     { type: String, default: null },
+  anonymizedAt: { type: Date, default: null },
   ticketTypeId: { type: String, default: null },
   serial: { type: String, unique: true, index: true }, // ej. NV-7F3K-92
   tokenHash: { type: String, unique: true, index: true }, // hash del token
@@ -44,5 +47,7 @@ const TicketSchema = new mongoose.Schema({
 // "Mis entradas": búsquedas por propietario y por email del comprador
 TicketSchema.index({ ownerUserId: 1, createdAt: -1 });
 TicketSchema.index({ email: 1, createdAt: -1 });
+// Entradas de un pedido (emisión, check-in «1 de 2», reembolsos, borrado de cuenta)
+TicketSchema.index({ orderId: 1 });
 
 module.exports = mongoose.model('Ticket', TicketSchema);

@@ -38,6 +38,12 @@ const eventPhotoSchema = new mongoose.Schema(
     // true si se subió por el flujo del QR del local (POST /scan/:token/photo)
     viaQrScan: { type: Boolean, default: false },
 
+    // Oculta por moderación (POST /api/admin/reports/:id/resolve hide_photo):
+    // desaparece para TODOS (galerías, momentos, panel del club), aunque el club
+    // la vuelva a aprobar. El archivo se conserva.
+    hiddenAt: { type: Date, default: null },
+    hiddenReason: { type: String, default: null },
+
     // Validación automática (IA). Independiente de `status`, que sigue siendo la
     // decisión final: 'needs_review' = la IA no lo tiene claro y debe revisarlo
     // el club. 'not_run' = aún no se ha pasado (o no aplica, p.ej. foto del muro).

@@ -6,8 +6,10 @@ const {
   toggleFollow,
   followUser,
   unfollowUser,
+  cancelFollowRequest,
   acceptFollowRequest,
   rejectFollowRequest,
+  listFollowRequests,
   getFollowers,
   getFollowing,
   getFollowersPage,
@@ -58,11 +60,16 @@ router.post('/follow/toggle/:id', anyAuthWithId, (req, res, next) => {
   return toggleFollow(req, res, next);
 });
 
-// ---- Legacy explicit endpoints ----
-router.post('/users/:id/follow', anyAuthWithId, followUser);
-router.delete('/users/:id/follow', anyAuthWithId, unfollowUser);
+// ---- Endpoints explícitos e IDEMPOTENTES (dos toques seguidos no deshacen nada) ----
+// Responden con el estado final: { isFollowing, requestPending, followersCount, ... }
+router.post('/users/:id/follow', anyAuthWithId, followUser); // seguir (público) o solicitar (privado)
+router.delete('/users/:id/follow', anyAuthWithId, unfollowUser); // dejar de seguir
+router.delete('/users/:id/follow-request', anyAuthWithId, cancelFollowRequest); // cancelar mi solicitud
 
 // ---- Follow Requests (private profiles) ----
+// Solicitudes recibidas pendientes de quien consulta (paginado: limit, cursor)
+router.get('/follow/requests', anyAuthWithId, listFollowRequests);
+// Aceptar (idempotente: si ya me sigue, 200) y rechazar (idempotente)
 router.post('/follow/requests/:id/accept', anyAuthWithId, acceptFollowRequest);
 router.post('/follow/requests/:id/reject', anyAuthWithId, rejectFollowRequest);
 
@@ -84,6 +91,7 @@ router.get('/users/:id/stats', anyAuth, getUserStats);
 router.options('/follow/toggle', (_req, res) => res.sendStatus(200));
 router.options('/follow/toggle/:id', (_req, res) => res.sendStatus(200));
 router.options('/users/:id/follow', (_req, res) => res.sendStatus(200));
+router.options('/users/:id/follow-request', (_req, res) => res.sendStatus(200));
 
 router.options('/follow/requests/:id/accept', (_req, res) => res.sendStatus(200));
 router.options('/follow/requests/:id/reject', (_req, res) => res.sendStatus(200));

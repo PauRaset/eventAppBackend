@@ -9,7 +9,11 @@ const { ageInfo } = require("../utils/eventAge");
 const { eventAvailability } = require("../utils/stock");
 // Nombres públicos: nunca nada derivado del teléfono (utils/publicName.js)
 const { publicUsername, sanitizePublicUser, NOT_PHONE_DERIVED_USERNAME } = require("../utils/publicName");
-const { anyAuthWithId } = require("../middlewares/authMiddleware");
+const { anyAuthWithId, optionalAnyAuth } = require("../middlewares/authMiddleware");
+// Privacidad: attendeesCount/iAttend en los eventos (sin enseñar quién va)
+const { attendanceInfo, resolveViewerId, resolveViewer, withoutAttendees } = require("../utils/privacy");
+const { blockedIdSet } = require("../utils/blocks"); // búsqueda de usuarios: sin bloqueados
+const mongoose = require("mongoose");
 
 // 30 búsquedas de usuarios por minuto por usuario autenticado (va DESPUÉS de anyAuthWithId)
 const userSearchLimiter = rateLimit({
@@ -51,6 +55,9 @@ router.get("/users", anyAuthWithId, userSearchLimiter, async (req, res) => {
     }
 
     const rx = new RegExp(escapeRegex(qRaw), "i");
+    // Sin bloqueados (en cualquier dirección) ni cuentas suspendidas
+    const viewer = await resolveViewer(req);
+    const hide = viewer ? [...(await blockedIdSet(viewer._id))].map((id) => new mongoose.Types.ObjectId(id)) : [];
     const match = {
       $or: [
         // Los usernames sacados del teléfono no se buscan (permitiría buscar por número)
@@ -58,6 +65,8 @@ router.get("/users", anyAuthWithId, userSearchLimiter, async (req, res) => {
         { entName: rx },
         { name: rx },
       ],
+      ...(hide.length ? { _id: { $nin: hide } } : {}),
+      suspendedAt: null,
     };
 
     const [total, items] = await Promise.all([
@@ -88,8 +97,9 @@ router.get("/users", anyAuthWithId, userSearchLimiter, async (req, res) => {
 /**
  * GET /search/events
  * Query params: q, city, category, from, to, page, pageSize
+ * Sesión opcional (solo para iAttend): sin token o con uno inválido sigue como anónimo.
  */
-router.get("/events", async (req, res) => {
+router.get("/events", optionalAnyAuth, async (req, res) => {
   try {
     const qRaw = (req.query.q || "").toString().trim();
     const city = (req.query.city || "").toString().trim();
@@ -129,12 +139,15 @@ router.get("/events", async (req, res) => {
         .limit(pageSize)
         .lean(),
     ]);
+    const viewerId = await resolveViewerId(req); // una sola consulta, para iAttend
 
     res.json({
+      // Sin el array attendees (fase B): se lee solo para attendeesCount + iAttend
+      // attendeesCount + iAttend: número de asistentes y si va quien consulta (false sin sesión)
       // accessType + requiresTicket: qué botón mostrar sin pedir el detalle
       // soldOut + spotsLeft: disponibilidad sin pedir /tiers (sin consultas extra)
       // minAge: edad mínima del evento (M1; sin el campo = 18)
-      items: items.map((e) => ({ ...e, createdBy: sanitizePublicUser(e.createdBy), ...accessInfo(e), ...ageInfo(e), ...eventAvailability(e) })),
+      items: items.map((e) => ({ ...withoutAttendees(e), ...attendanceInfo(e, viewerId), createdBy: sanitizePublicUser(e.createdBy), ...accessInfo(e), ...ageInfo(e), ...eventAvailability(e) })),
       total,
       page,
       pageSize,

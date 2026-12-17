@@ -6,6 +6,11 @@ const router = express.Router();
 const User = require("../models/User");
 const Event = require("../models/Event"); // <- para /me/attending
 const { accessInfo } = require("../utils/accessType");
+const { parseBooleanInput, resolveViewer, canSee, isBlocked, withoutAttendees } = require("../utils/privacy"); // isPrivate en /update; canViewContent en /:userId
+const { cleanBio } = require("../utils/bio"); // bio: máx. 150, sin HTML
+const { blockedIdSet } = require("../utils/blocks"); // búsqueda: sin bloqueados
+const { followState } = require("../utils/followState"); // isFollowing/requestPending/followsMe en /:userId
+const { acceptAllPendingFollowRequests } = require("../controllers/socialController"); // privado -> público
 const { ageInfo } = require("../utils/eventAge"); // minAge del evento (M1)
 const { eventAvailability } = require("../utils/stock");
 const { publicGuestListField } = require("../utils/publicGuestList");
@@ -16,6 +21,7 @@ const {
   anyAuth,
   ensureUserId,
   verifyFirebaseIdToken,
+  optionalAnyAuth,
 } = require("../middlewares/authMiddleware");
 
 const mongoose = require("mongoose");
@@ -438,17 +444,32 @@ router.put("/update", anyAuth, ensureUserId, async (req, res) => {
       user.instagram = val;
     }
 
-    // Bio: texto libre controlado por cliente
+    // Bio: máx. 150 caracteres, sin HTML, sin espacios sobrantes (utils/bio.js)
     if (typeof bio === 'string') {
-      user.bio = bio;
+      const cleaned = cleanBio(bio);
+      if (cleaned.error) return res.status(400).json(cleaned.error);
+      user.bio = cleaned.value;
     }
 
-    // isPrivate: booleano
-    if (typeof isPrivate !== 'undefined') {
-      user.isPrivate = Boolean(isPrivate);
+    // isPrivate: true/"true" -> true, false/"false" -> false; cualquier otro
+    // valor se ignora (como los demás campos de esta ruta con tipo incorrecto).
+    // Antes era Boolean(isPrivate): el texto "false" se guardaba como true.
+    const isPrivateValue = parseBooleanInput(isPrivate);
+    const wasPrivate = !!user.isPrivate;
+    if (isPrivateValue !== undefined) {
+      user.isPrivate = isPrivateValue;
     }
 
     await user.save();
+    // De privado a público: se aceptan sus solicitudes pendientes (sin error si falla:
+    // el cambio ya está guardado)
+    if (wasPrivate && !user.isPrivate) {
+      try {
+        await acceptAllPendingFollowRequests(user._id);
+      } catch (e) {
+        console.error("[privacy] no se pudieron aceptar las solicitudes pendientes:", e?.message || e);
+      }
+    }
     res.json({ message: "Perfil actualizado correctamente", user });
   } catch (error) {
     console.error("Error al actualizar usuario:", error);
@@ -472,7 +493,11 @@ router.get("/me/attending", anyAuth, ensureUserId, async (req, res) => {
       .lean();
 
     const formatted = events.map((ev) => ({
-      ...ev,
+      // Sin el array attendees (privacidad, fase B): número de asistentes y,
+      // como son eventos a los que voy, iAttend siempre true
+      ...withoutAttendees(ev),
+      attendeesCount: Array.isArray(ev.attendees) ? ev.attendees.length : 0,
+      iAttend: true,
       createdBy: sanitizePublicUser(ev.createdBy), // username público, sin teléfono
       ...accessInfo(ev), // accessType + requiresTicket: qué botón mostrar sin pedir el detalle
       ...ageInfo(ev), // minAge (sin el campo = 18)
@@ -509,7 +534,11 @@ router.get("/users/me/attending", anyAuth, ensureUserId, async (req, res) => {
       .lean();
 
     const formatted = events.map((ev) => ({
-      ...ev,
+      // Sin el array attendees (privacidad, fase B): número de asistentes y,
+      // como son eventos a los que voy, iAttend siempre true
+      ...withoutAttendees(ev),
+      attendeesCount: Array.isArray(ev.attendees) ? ev.attendees.length : 0,
+      iAttend: true,
       createdBy: sanitizePublicUser(ev.createdBy), // username público, sin teléfono
       ...accessInfo(ev), // accessType + requiresTicket: qué botón mostrar sin pedir el detalle
       ...ageInfo(ev), // minAge (sin el campo = 18)
@@ -897,6 +926,9 @@ const searchUsersHandler = async (req, res) => {
       return p.startsWith("/") ? `${origin}${p}` : `${origin}/${p}`;
     };
 
+    // Sin bloqueados (cualquier dirección; solo con sesión) ni cuentas suspendidas
+    const viewer = await resolveViewer(req);
+    const hide = viewer ? [...(await blockedIdSet(viewer._id))].map((id) => new mongoose.Types.ObjectId(id)) : [];
     const users = await User.find({
       $or: [
         // Los usernames sacados del teléfono no se buscan (permitiría buscar por número)
@@ -905,6 +937,8 @@ const searchUsersHandler = async (req, res) => {
         { entName: rx },
         { instagram: rx },
       ],
+      ...(hide.length ? { _id: { $nin: hide } } : {}),
+      suspendedAt: null,
     })
       .select("username phoneNumber entityName entName role profilePicture instagram bio isPrivate createdAt")
       .sort({ createdAt: -1 })
@@ -934,9 +968,10 @@ const searchUsersHandler = async (req, res) => {
   }
 };
 
-router.get("/users/search", searchUsersHandler);
+// optionalAnyAuth: sigue siendo pública; con sesión se quitan los bloqueados
+router.get("/users/search", optionalAnyAuth, searchUsersHandler);
 // Alias opcional por comodidad
-router.get("/searchUsers", searchUsersHandler);
+router.get("/searchUsers", optionalAnyAuth, searchUsersHandler);
 
 /* -------- Obtener usuario por id (pública) — al final -------- */
 // Antes: pública y sin sesión, devolvía el documento entero (teléfono, email,
@@ -958,7 +993,14 @@ router.get("/:userId", anyAuth, ensureUserId, async (req, res) => {
     }
 
     // Cualquier otro: solo lo público. Nunca email, teléfono, firebaseUid,
-    // listas de seguidores/seguidos ni solicitudes.
+    // listas de seguidores/seguidos ni solicitudes. Sí los campos CALCULADOS
+    // de privacidad y seguimiento (los mismos que GET /api/users/:id).
+    const privacyViewer = await resolveViewer(req);
+    // Bloqueo (cualquier dirección) o cuenta suspendida: como si no existiera
+    if (user.suspendedAt || (privacyViewer && isBlocked(privacyViewer, user))) {
+      return res.status(404).json({ message: "Usuario no encontrado" });
+    }
+    const rel = await followState(privacyViewer && privacyViewer._id, user._id);
     const base = process.env.BACKEND_URL || `${req.protocol}://${req.get("host")}`;
     const pic = user.profilePicture || null;
     const avatarUrl = !pic
@@ -973,9 +1015,14 @@ router.get("/:userId", anyAuth, ensureUserId, async (req, res) => {
       displayName: publicDisplayName(user),
       profilePicture: pic,
       avatarUrl,
+      bio: user.bio || "", // se ve siempre, también en un perfil privado
       followersCount: user.followersCount ?? (user.followers || []).length,
       followingCount: user.followingCount ?? (user.following || []).length,
       isPrivate: !!user.isPrivate,
+      canViewContent: canSee(privacyViewer, user, "profile"),
+      isFollowing: rel.isFollowing,
+      requestPending: rel.requestPending,
+      followsMe: rel.followsMe,
     });
   } catch (error) {
     res.status(500).json({ message: "Error al obtener el usuario" });

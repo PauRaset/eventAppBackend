@@ -192,6 +192,12 @@ app.use((err, _req, res, next) => {
   return next(err);
 });
 
+// Equipo de puerta: un token de puerta SOLO vale en /api/checkin, /api/checkin/events
+// y /api/door/*. En cualquier otra ruta -> 403 (ver utils/doorAuth).
+const doorAuthUtils = require("./utils/doorAuth");
+const { resolveClubSession } = require("./utils/clubSession"); // check-in con la sesión del panel
+app.use(doorAuthUtils.doorTokenGuard);
+
 // ===== Seguridad producción =====
 app.use(
   helmet({
@@ -784,7 +790,8 @@ function _scannerKeyFromReq(req) {
   return typeof k === "string" ? k.trim() : "";
 }
 
-// 120 peticiones/min por clave de scanner (sin clave -> por IP).
+// 120 peticiones/min por clave de scanner; con token de puerta, 120/min POR PORTERO
+// (dos porteros no comparten límite); sin ninguno de los dos -> por IP.
 // La clave se hashea para no guardarla en claro en el store del limiter.
 const checkinLimiter = rateLimit({
   windowMs: 60 * 1000,
@@ -794,6 +801,8 @@ const checkinLimiter = rateLimit({
   keyGenerator: (req) => {
     const key = _scannerKeyFromReq(req);
     if (key) return "sk:" + crypto.createHash("sha256").update(key).digest("hex");
+    const door = doorAuthUtils.verifyDoorToken(doorAuthUtils.extractDoorToken(req));
+    if (door) return "door:" + String(door.staffId);
     return "ip:" + (rateLimit.ipKeyGenerator ? rateLimit.ipKeyGenerator(req.ip) : req.ip);
   },
   handler: (_req, res) => res.status(429).json({ ok: false, reason: "rate_limited" }),
@@ -819,6 +828,34 @@ async function _resolveScanner(key) {
     }
   }
   return null;
+}
+
+/**
+ * Quién escanea. Prioridad: clave > token de puerta > sesión del panel del club.
+ *  - x-scanner-key: exactamente como antes (si llega, manda la clave).
+ *  - token de puerta válido (staff activo, mismo tokenVersion): su club.
+ *  - sesión del panel (dueño o manager, mismo criterio que /clubs/:id/orders):
+ *    su club (clubId en query/body si tiene varios).
+ * -> { club, legacy, scannedBy } | { error, reason } | null. scannedBy va a CheckInLog.
+ */
+async function _resolveCheckinScanner(req) {
+  const key = _scannerKeyFromReq(req);
+  if (key) {
+    const s = await _resolveScanner(key);
+    return s ? { ...s, scannedBy: { type: "key" } } : null;
+  }
+  const door = await doorAuthUtils.resolveDoorSession(req);
+  if (door) {
+    return {
+      club: door.club,
+      legacy: false,
+      scannedBy: { type: "door", staffId: door.staff._id, name: door.staff.name },
+    };
+  }
+  const session = await resolveClubSession(req);
+  if (!session) return null;
+  if (session.error) return session;
+  return { club: session.club, legacy: false, scannedBy: { type: "club", name: session.user.name } };
 }
 
 /**
@@ -931,13 +968,50 @@ async function _logCheckin(entry) {
  *   }
  */
 
+/**
+ * Check-in (portal-datos), SOLO informativo para el portero, si existen:
+ *  - ticketIndex / ticketCount: «1 de 2» entre las entradas del mismo pedido
+ *    (orden de emisión; consulta por eventId + orderId: índice eventId);
+ *  - promoterName: nombre del promotor de una entrada de lista (además del código).
+ * Nunca cambia el resultado del check-in: ante cualquier error, {}.
+ */
+async function _checkinOrderFields(ticket) {
+  try {
+    const out = {};
+    const [siblings, promoter] = await Promise.all([
+      ticket.orderId
+        ? Ticket.find({ eventId: String(ticket.eventId || ""), orderId: ticket.orderId }).select("_id").sort({ _id: 1 }).lean()
+        : null,
+      ticket.promoterId
+        ? require("./models/Promoter").findById(ticket.promoterId).select("name").lean()
+        : null,
+    ]);
+    if (siblings && siblings.length) {
+      const i = siblings.findIndex((t) => String(t._id) === String(ticket._id));
+      if (i !== -1) {
+        out.ticketIndex = i + 1;
+        out.ticketCount = siblings.length;
+      }
+    }
+    if (promoter && promoter.name) out.promoterName = promoter.name;
+    return out;
+  } catch (e) {
+    console.warn("[checkin] datos del pedido no disponibles:", e?.message || e);
+    return {};
+  }
+}
+
 app.post("/api/checkin", checkinLimiter, async (req, res) => {
   try {
     // ---------- Autenticación: ¿qué club escanea? ----------
-    const scanner = await _resolveScanner(_scannerKeyFromReq(req));
+    const scanner = await _resolveCheckinScanner(req);
     if (!scanner) {
       return res.status(401).json({ ok: false, reason: "unauthorized" });
     }
+    if (scanner.error) {
+      return res.status(scanner.error).json({ ok: false, reason: scanner.reason });
+    }
+    const scannedBy = scanner.scannedBy; // solo para CheckInLog
     const scanClubId = scanner.club ? String(scanner.club._id) : null;
     if (scanner.legacy) {
       console.warn(
@@ -961,23 +1035,23 @@ app.post("/api/checkin", checkinLimiter, async (req, res) => {
 
     // a) Firma del token (sin BD)
     if (!verifyToken(token, serial)) {
-      await _logCheckin({ ticketId: null, eventId: scanEventId, clubId: scanClubId, result: "bad_signature" });
+      await _logCheckin({ ticketId: null, eventId: scanEventId, clubId: scanClubId, result: "bad_signature", scannedBy });
       return res.status(400).json({ ok: false, reason: "bad_signature" });
     }
 
     // b) Existe la entrada
     const ticket = await Ticket.findOne({ serial })
       // ownerUserId/assignedTo*/claimedByUserId: solo para minorAge (M1)
-      .select("_id eventId orderId ticketTypeId serial status checkedInAt channel promoterCode ownerUserId assignedToUserId assignedToName claimedByUserId")
+      .select("_id eventId orderId ticketTypeId serial status checkedInAt channel promoterCode promoterId ownerUserId assignedToUserId assignedToName claimedByUserId")
       .lean();
     if (!ticket) {
-      await _logCheckin({ ticketId: null, eventId: scanEventId, clubId: scanClubId, result: "invalid" });
+      await _logCheckin({ ticketId: null, eventId: scanEventId, clubId: scanClubId, result: "invalid", scannedBy });
       return res.status(404).json({ ok: false, reason: "invalid" });
     }
 
     const ticketEventId = String(ticket.eventId || "");
     const logTicket = (result) =>
-      _logCheckin({ ticketId: ticket._id, eventId: ticketEventId, clubId: scanClubId, result });
+      _logCheckin({ ticketId: ticket._id, eventId: ticketEventId, clubId: scanClubId, result, scannedBy });
 
     // c) Estado: reembolsada
     if (ticket.status === "refunded") {
@@ -1047,6 +1121,9 @@ app.post("/api/checkin", checkinLimiter, async (req, res) => {
       ...(ticket.promoterCode ? { promoterCode: ticket.promoterCode } : {}),
     };
 
+    // ticketIndex/ticketCount y promoterName (solo si existen; nunca cambian el resultado)
+    const orderFields = await _checkinOrderFields(ticket);
+
     const duplicateBody = (t) => ({
       ok: false,
       reason: "duplicate",
@@ -1054,6 +1131,9 @@ app.post("/api/checkin", checkinLimiter, async (req, res) => {
       checkedInAt: t?.checkedInAt || null,
       buyerName,
       ...listFields,
+      ...orderFields,
+      // Primer escaneo válido: checkedInAt se fija UNA vez (issued -> checked_in atómico)
+      ...(t?.checkedInAt ? { firstScannedAt: t.checkedInAt } : {}),
     });
 
     // g) Ya usada
@@ -1106,6 +1186,7 @@ app.post("/api/checkin", checkinLimiter, async (req, res) => {
       tierName: tier?.name || orderTierName || "",
       eventTitle,
       ...listFields,
+      ...orderFields, // ticketIndex/ticketCount, promoterName (si existen)
       // Menor de 18 el día del evento: minorAge (+ ageRestricted si no llega a la
       // edad mínima del evento). Solo campos nuevos; el check-in ya está hecho.
       ...(await _checkinAgeFields(ticket, ev)),
@@ -1154,13 +1235,17 @@ async function _clubEventsFilter(club) {
 }
 
 // GET /api/checkin/events -> eventos del club para que el portero elija cuál escanea.
-// Misma autenticación y rate limit que POST /api/checkin; la clave global legacy no vale
+// Misma autenticación y rate limit que POST /api/checkin (clave del club, token de
+// puerta o sesión del panel: solo eventos de ese club); la clave global legacy no vale
 // (para listar eventos hace falta saber qué club es).
 app.get("/api/checkin/events", checkinLimiter, async (req, res) => {
   try {
-    const scanner = await _resolveScanner(_scannerKeyFromReq(req));
+    const scanner = await _resolveCheckinScanner(req); // clave, token de puerta o sesión del club
     if (!scanner) {
       return res.status(401).json({ ok: false, reason: "unauthorized" });
+    }
+    if (scanner.error) {
+      return res.status(scanner.error).json({ ok: false, reason: scanner.reason });
     }
     if (scanner.legacy) {
       return res.status(400).json({ ok: false, reason: "legacy_key_not_supported" });
@@ -1253,6 +1338,7 @@ app.post("/api/registration/requests", (req, res, next) => {
 });
 
 app.use("/api/auth", authRoutes);
+app.use("/api/users", require("./routes/accountRoutes")); // ajustes de cuenta: borrar, bloquear, preferencias, push-token
 app.use("/api/users", userRoutes);
 app.use("/api/events", guestListRoutes); // antes de eventRoutes; solo /:id/guest-list-config
 app.use("/api/events", eventRoutes);
@@ -1264,10 +1350,15 @@ app.use("/search", searchRoutes);
 app.use("/api/registration", registrationRoutes); // <-- Y montado AQUÍ
 app.use("/api/clubs", clubRoutes);
 app.use("/api/clubs", promoterRoutes); // promotores del club (rutas nuevas, no pisan clubRoutes)
+app.use("/api/clubs", require("./routes/doorStaffRoutes")); // equipo de puerta: /:id/door-staff y /:id/door-link
 app.use("/api/public", publicPromoterRoutes); // página pública del promotor (sin auth)
 app.use("/api/admin/fees", adminFeeRoutes); // 404 si NV_ADMIN_TOKEN no está definida
+app.use("/api/reports", require("./routes/reportRoutes")); // denuncias
+app.use("/api/admin/reports", require("./routes/reportRoutes").adminRouter); // revisión (x-nv-admin-token)
+app.use("/api/admin", require("./routes/adminModerationRoutes")); // unsuspend, unhide y archivo de foto (x-nv-admin-token, por ruta)
 app.use("/api/social", socialRoutes);
 app.use("/api/config", configRoutes);
+app.use("/api/door", require("./routes/doorRoutes")); // login del equipo de puerta
 
 // Payments: endpoints para links directos de compra (compat)
 if (paymentRoutes) {
