@@ -368,6 +368,32 @@ router.get('/:id/checkins/summary', requireClubOwnerOrManager, async (req, res) 
   }
 });
 
+/* =================== Fotos pendientes de moderar =================== */
+/**
+ * GET /api/clubs/:id/photos/pending-count -> { pending, byEvent: [{ eventId, pending }] }
+ * Fotos con status 'pending' de los eventos del club (mismo criterio que el
+ * check-in), sin contar las ocultadas por moderación. Una agregación.
+ */
+router.get('/:id/photos/pending-count', requireClubOwnerOrManager, async (req, res) => {
+  try {
+    if (!EventModel) return res.json({ pending: 0, byEvent: [] });
+    const { clubEventsFilter } = require('../utils/clubEvents');
+    const filter = await clubEventsFilter(req.club);
+    const isPending = { $and: [{ $eq: ['$$p.status', 'pending'] }, { $not: [{ $ifNull: ['$$p.hiddenAt', false] }] }] };
+    const rows = await EventModel.aggregate([
+      { $match: { $and: [filter, { 'photos.status': 'pending' }] } },
+      { $project: { pending: { $size: { $filter: { input: '$photos', as: 'p', cond: isPending } } } } },
+      { $match: { pending: { $gt: 0 } } },
+      { $sort: { pending: -1 } },
+    ]);
+    const byEvent = rows.map((r) => ({ eventId: String(r._id), pending: r.pending }));
+    return res.json({ pending: byEvent.reduce((n, e) => n + e.pending, 0), byEvent });
+  } catch (e) {
+    console.error('GET /clubs/:id/photos/pending-count error:', e?.message || e);
+    return res.status(500).json({ error: 'server_error' });
+  }
+});
+
 /* =================== Reembolso =================== */
 
 /**
