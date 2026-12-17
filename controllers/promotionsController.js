@@ -2111,11 +2111,21 @@ exports.getClubPromotionConfig = async (req, res) => {
     }
 
     const templates = await ensureClubTemplates(clubId);
+    const levels = templates.map(serializeLevelDoc).sort((a, b) => a.order - b.order);
 
     return res.json({
       ok: true,
       clubId,
-      levels: templates.map(serializeLevelDoc).sort((a, b) => a.order - b.order),
+      levels,
+      // Resumen (campo nuevo): niveles sin premio para menores, con el criterio
+      // del portal (promotions/page.jsx, minorRewardStatus === 'none'): sin
+      // minorReward con título y sin minorsAllowed
+      summary: {
+        total: levels.length,
+        missingMinorReward: levels.filter(
+          (l) => !String((l.minorReward && l.minorReward.title) || '').trim() && l.minorsAllowed !== true
+        ).length,
+      },
       // Tipos de premio para el selector del portal: [{ type, label }]
       rewardTypes: rewardTypeOptions(),
     });
