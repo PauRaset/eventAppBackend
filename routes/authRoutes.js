@@ -38,7 +38,9 @@ const {
   isUsernameTaken,
   suggestUsernames,
   checkUsernameChange,
+  instagramHandle,
 } = require("../utils/onboarding");
+const { clubUserPublishedEventsCount } = require("../utils/clubEvents");
 const { Types: { ObjectId } } = mongoose;
 
 function isValidObjectId(v) {
@@ -1008,6 +1010,15 @@ router.get("/:userId", anyAuth, ensureUserId, async (req, res) => {
       : String(pic).startsWith("http")
         ? String(pic)
         : `${base}${String(pic).startsWith("/") ? pic : `/${pic}`}`;
+    // Clubs: eventos publicados (mismo cálculo que GET /api/users/:id)
+    let eventsCount = null;
+    if (user.role === "club") {
+      try {
+        eventsCount = await clubUserPublishedEventsCount(user);
+      } catch (_) {
+        eventsCount = 0;
+      }
+    }
     res.json({
       _id: user._id,
       id: String(user._id),
@@ -1023,6 +1034,10 @@ router.get("/:userId", anyAuth, ensureUserId, async (req, res) => {
       isFollowing: rel.isFollowing,
       requestPending: rel.requestPending,
       followsMe: rel.followsMe,
+      // Como GET /api/users/:id
+      role: user.role === "club" ? "club" : "spectator",
+      instagram: instagramHandle(user.instagram),
+      ...(eventsCount !== null ? { eventsCount } : {}),
     });
   } catch (error) {
     res.status(500).json({ message: "Error al obtener el usuario" });
