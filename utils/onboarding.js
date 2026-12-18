@@ -196,9 +196,15 @@ function normalizeInstagram(raw) {
 /**
  * Para el perfil público: el usuario de Instagram guardado (URL, "@usuario" o
  * "usuario"), sin @ ni URL, con las mismas reglas que normalizeInstagram.
+ * También los valores antiguos mal guardados "https://usuario" (antes,
+ * /api/auth/ensure y /update guardaban "razz" así): sin instagram.com y sin
+ * punto (con punto podría ser una web cualquiera). Solo para leer: cómo se
+ * guarda no cambia (normalizeInstagram).
  * -> "usuario" | null (vacío o no válido)
  */
 function instagramHandle(raw) {
+  const legacy = typeof raw === "string" ? /^https:\/\/([A-Za-z0-9_]{1,30})$/.exec(raw.trim()) : null;
+  if (legacy) return legacy[1];
   const r = normalizeInstagram(raw);
   if (!r || !r.value) return null;
   return r.value.slice("https://instagram.com/".length);
