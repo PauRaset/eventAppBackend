@@ -56,7 +56,9 @@ const {
   currentTermsVersion,
   missingOnboarding,
   onboardingFields,
+  instagramHandle,
 } = require("../utils/onboarding");
+const { clubUserPublishedEventsCount } = require("../utils/clubEvents");
 
 // Inicializa firebase-admin (igual que en eventRoutes)
 require("../middlewares/firebaseAdmin");
@@ -999,7 +1001,8 @@ router.get("/:id", optionalAnyAuth, async (req, res) => {
       // Incluimos posibles campos sociales si existen (arrays o counters)
       .select(
         // phoneNumber: solo para detectar usernames sacados del teléfono; nunca se devuelve
-        "username displayName phoneNumber profilePicture bio suspendedAt followers following followersCount followingCount firebaseUid isPrivate privacySettings attendancesVisibility momentsVisibility locationVisibility"
+        // role/instagram: perfil público; email: solo para encontrar su Club (eventsCount), nunca se devuelve
+        "username displayName phoneNumber profilePicture bio suspendedAt followers following followersCount followingCount firebaseUid isPrivate privacySettings attendancesVisibility momentsVisibility locationVisibility role instagram email"
       )
       .lean();
 
@@ -1050,6 +1053,16 @@ router.get("/:id", optionalAnyAuth, async (req, res) => {
       attendancesCount = 0;
     }
 
+    // Clubs: número de eventos publicados (null = no es club -> no se envía)
+    let eventsCount = null;
+    if (user.role === "club") {
+      try {
+        eventsCount = await clubUserPublishedEventsCount(user);
+      } catch (_) {
+        eventsCount = 0;
+      }
+    }
+
     return res.json({
       id: String(user._id || id),
       // El dueño ve su username guardado; los demás, el público (nunca del teléfono)
@@ -1075,6 +1088,11 @@ router.get("/:id", optionalAnyAuth, async (req, res) => {
       canSeeAttendances,
       canSeeMoments,
       canSeeLocation,
+      // Solo "club" o "spectator" (cualquier otro valor guardado -> "spectator")
+      role: user.role === "club" ? "club" : "spectator",
+      // Lo decide el usuario: se ve siempre, también en un perfil privado (como la bio)
+      instagram: instagramHandle(user.instagram),
+      ...(eventsCount !== null ? { eventsCount } : {}),
     });
   } catch (err) {
     console.error("[GET /users/:id]", err);
