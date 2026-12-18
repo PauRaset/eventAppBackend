@@ -1348,6 +1348,7 @@ app.use("/api/notifications", notificationRoutes);
 app.use("/api/push", pushRoutes);
 app.use("/search", searchRoutes);
 app.use("/api/home", require("./routes/homeRoutes")); // GET /api/home/summary (con sesión)
+app.use("/api/search", require("./routes/discoverRoutes")); // GET /api/search/discover (sesión opcional)
 app.use("/api/registration", registrationRoutes); // <-- Y montado AQUÍ
 app.use("/api/clubs", clubRoutes);
 app.use("/api/clubs", promoterRoutes); // promotores del club (rutas nuevas, no pisan clubRoutes)
