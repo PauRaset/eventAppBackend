@@ -530,6 +530,7 @@ router.get("/me", anyAuth, ensureUserId, async (req, res) => {
       profilePicture: u.profilePicture || "",
       profilePictureUrl: absUrlFromUpload(req, avatarRaw),
       bio: u.bio || "",
+      instagram: u.instagram || "",
       isPrivate: !!u.isPrivate,
       privacySettings: u.privacySettings || {},
       attendancesVisibility: u.attendancesVisibility || u.privacySettings?.attendancesVisibility || "followers",
@@ -549,7 +550,8 @@ router.get("/me", anyAuth, ensureUserId, async (req, res) => {
 
 /* -------------------------------------------------------------
    PATCH/PUT /api/users/me  (actualiza perfil)
-   Campos permitidos: username, entName, wUser, isPrivate y privacidad
+   Campos permitidos: username, entName, entityName, wUser, instagram
+   (o instagramUrl / instagramId), bio, isPrivate y privacidad
    ($set parcial: solo los que llegan; un valor inválido -> 400 sin tocar nada).
    `role` NO: el rol solo lo fija el backend en sus flujos (alta, aprobación
    de un club desde el admin del registro). Si llega, se ignora en silencio
@@ -568,6 +570,30 @@ function sanitizeProfileUpdate(body = {}) {
   const set = {};
   for (const k of ["username", "entName", "wUser"]) {
     if (typeof body[k] !== "undefined") set[k] = body[k];
+  }
+  // Nombre visible (portal de clubs): como PUT /api/auth/update, se guarda en
+  // entityName y entName; vacío o de otro tipo se ignora.
+  if (typeof body.entityName === "string" && body.entityName.trim()) {
+    set.entityName = body.entityName.trim();
+    set.entName = set.entityName;
+  }
+  // Instagram: el portal lo envía como instagramId (usuario) e instagramUrl;
+  // la app, como instagram. Se usa el primero que llegue (instagram,
+  // instagramUrl, instagramId), con las reglas del alta, y se guarda como URL
+  // en User.instagram. Vacío (o null) lo borra; no válido -> 400.
+  // Nunca se escribe en User.instagramId (índice único, reservado).
+  const igKey = ["instagram", "instagramUrl", "instagramId"].find((k) => typeof body[k] !== "undefined");
+  if (igKey) {
+    const ig = normalizeInstagram(body[igKey]);
+    if (!ig) {
+      return {
+        error: {
+          status: 400,
+          body: { error: "invalid_instagram", message: "El usuario o enlace de Instagram no es válido." },
+        },
+      };
+    }
+    set.instagram = ig.skip ? "" : ig.value;
   }
   if (typeof body.bio !== "undefined") {
     const bio = cleanBio(body.bio);
@@ -615,6 +641,7 @@ async function updateMeHandler(req, res) {
       wUser: user.wUser || "",
       role: user.role || null,
       bio: user.bio || "",
+      instagram: user.instagram || "",
       isPrivate: !!user.isPrivate,
       privacySettings: user.privacySettings || {},
       attendancesVisibility: user.attendancesVisibility || user.privacySettings?.attendancesVisibility || "followers",
