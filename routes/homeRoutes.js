@@ -1,6 +1,8 @@
 // routes/homeRoutes.js
 // GET /api/home/summary (con sesión): datos de la home.
-//  - days: los próximos 7 días (hora de Madrid) con cuántos eventos hay.
+//  - days: los próximos 7 días con cuántos eventos hay. Días de «noche»: de
+//    06:00 a 06:00 de Madrid (lo de 00:00-05:59 es del día anterior; también
+//    tonight y friendsTonight).
 //  - friendsTonight: a quién sigo que va hoy a algo (solo quien puedo ver).
 //  - nextPlan: mi próximo evento (entrada válida o «Voy»).
 // Privacidad: eventos publicados y de creadores no suspendidos ni con bloqueo;
@@ -13,7 +15,7 @@ const Ticket = require("../models/Ticket");
 const { anyAuth } = require("../middlewares/authMiddleware");
 const { resolveViewer, canSee, isAcceptedFollower } = require("../utils/privacy");
 const { publicUsername } = require("../utils/publicName");
-const { nextMadridDays } = require("../utils/madridTime");
+const { nextNights } = require("../utils/madridTime");
 const {
   eventSpan,
   hiddenUserIds,
@@ -54,7 +56,7 @@ router.get("/summary", anyAuth, async (req, res) => {
   try {
     const now = new Date();
     const nowMs = now.getTime();
-    const days = nextMadridDays(DAYS, now);
+    const days = nextNights(DAYS, now); // noches: de 06:00 a 06:00 de Madrid
     const today = days[0];
     const viewer = await resolveViewer(req);
     const hidden = await hiddenUserIds(viewer);

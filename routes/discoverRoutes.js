@@ -9,7 +9,9 @@
 //    seguidores.
 // Privacidad: eventos publicados; fuera los creadores y clubs suspendidos o con
 // bloqueo con quien consulta. Sin datos personales. Consultas fijas, sin N+1.
-// Fechas en hora de Madrid.
+// Fechas en hora de Madrid, por noches: cada día va de las 06:00 a las 06:00
+// (un evento de 00:00-05:59 es del día anterior; antes de las 06:00, «hoy» es
+// todavía el día anterior).
 const express = require("express");
 const Event = require("../models/Event");
 const User = require("../models/User");
@@ -19,7 +21,7 @@ const { resolveViewer } = require("../utils/privacy");
 const { publicDisplayName } = require("../utils/publicName");
 const { followStatesFor } = require("../utils/followState");
 const { clubUsersPublishedEventsCounts } = require("../utils/clubEvents");
-const { nextMadridDays } = require("../utils/madridTime");
+const { nextNights } = require("../utils/madridTime");
 const {
   eventSpan,
   hiddenUserIds,
@@ -126,7 +128,7 @@ router.get("/discover", optionalAnyAuth, async (req, res) => {
     }
     const now = new Date();
     const nowMs = now.getTime();
-    const days = nextMadridDays(DAYS, now);
+    const days = nextNights(DAYS, now); // noches: de 06:00 a 06:00 de Madrid
     const today = days[0];
     const viewer = await resolveViewer(req);
     const viewerId = viewer ? String(viewer._id) : "";
