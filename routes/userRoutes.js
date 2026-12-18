@@ -1155,7 +1155,7 @@ router.get("/:id", optionalAnyAuth, async (req, res) => {
       .select(
         // phoneNumber: solo para detectar usernames sacados del teléfono; nunca se devuelve
         // role/instagram: perfil público; email: solo para encontrar su Club (eventsCount), nunca se devuelve
-        "username displayName phoneNumber profilePicture bio suspendedAt followers following followersCount followingCount firebaseUid isPrivate privacySettings attendancesVisibility momentsVisibility locationVisibility role instagram email"
+        "username displayName entityName entName phoneNumber profilePicture bio suspendedAt followers following followersCount followingCount firebaseUid isPrivate privacySettings attendancesVisibility momentsVisibility locationVisibility role instagram email"
       )
       .lean();
 
@@ -1220,7 +1220,11 @@ router.get("/:id", optionalAnyAuth, async (req, res) => {
       id: String(user._id || id),
       // El dueño ve su username guardado; los demás, el público (nunca del teléfono)
       username: isOwner ? user.username || "" : publicUsername(user),
-      displayName: user.displayName ? (isOwner ? user.displayName : publicDisplayName(user)) : "",
+      // Nombre público real (como GET /api/auth/:userId): club -> entityName o
+      // entName; usuario -> su nombre visible (entityName) o, si no, el
+      // username público. Nunca algo sacado del teléfono (alias neutro).
+      // Antes leía user.displayName, que no existe en el esquema: siempre "".
+      displayName: publicDisplayName(user),
       profilePicture: user.profilePicture || null,
       avatarUrl: absUrlFromUpload(req, user.profilePicture),
       // La bio se ve siempre, también en un perfil privado (como en Instagram)
