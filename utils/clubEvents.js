@@ -71,9 +71,20 @@ async function clubEventsFilter(club) {
  * Devuelve null si el usuario no es club.
  */
 async function clubUserPublishedEventsCount(user) {
+  const filter = await clubUserPublishedEventsFilter(user);
+  if (!filter) return null;
+  const Event = require('../models/Event');
+  return Event.countDocuments(filter);
+}
+
+/**
+ * Filtro de Mongo de los eventos publicados de un usuario club: el MISMO de
+ * clubUserPublishedEventsCount (perfil: eventsCount y GET /api/users/:id/events).
+ * null si el usuario no es club.
+ */
+async function clubUserPublishedEventsFilter(user) {
   if (!user || user.role !== 'club' || !user._id) return null;
   const Club = require('../models/Club');
-  const Event = require('../models/Event');
   const uid = new mongoose.Types.ObjectId(String(user._id));
   const or = [{ createdBy: uid }, { clubId: String(uid) }, { club: uid }];
 
@@ -87,7 +98,7 @@ async function clubUserPublishedEventsCount(user) {
     .lean();
   if (club) or.push(...(await clubEventsFilter(club)).$or);
 
-  return Event.countDocuments({ isPublished: { $ne: false }, $or: or });
+  return { isPublished: { $ne: false }, $or: or };
 }
 
-module.exports = { eventBelongsToClub, clubEventsFilter, clubUserPublishedEventsCount };
+module.exports = { eventBelongsToClub, clubEventsFilter, clubUserPublishedEventsCount, clubUserPublishedEventsFilter };

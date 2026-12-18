@@ -5,6 +5,7 @@ const path = require("path");
 const fs = require("fs");
 const multer = require("multer");
 const sharp = require("sharp");
+const mongoose = require("mongoose");
 
 const User = require("../models/User");
 const Event = require("../models/Event");
@@ -990,6 +991,131 @@ router.get("/:id/attending", optionalAnyAuth, async (req, res) => {
   } catch (err) {
     console.error("[GET /users/:id/attending]", err);
     return res.status(500).json({ message: "Error obteniendo eventos asistidos" });
+  }
+});
+
+/* -------------------------------------------------------------
+   EVENTOS DE UN CLUB (perfil público)
+   GET /api/users/:id/events?limit=&cursor=  -> { items, nextCursor }
+   - Solo usuarios con rol club (si no, 404). Bloqueo o suspensión: 404.
+   - Eventos PUBLICADOS con el mismo criterio que eventsCount del perfil
+     (utils/clubEvents.clubUserPublishedEventsFilter).
+   - Orden: primero los próximos (no terminados: endAt o, si falta, la fecha
+     >= ahora), del más cercano al más lejano; después los pasados, del más
+     reciente al más antiguo. Fecha = startAt o, en eventos antiguos, date.
+   - Cada evento: el mismo objeto que GET /api/events (formatEventCard):
+     attendeesCount + iAttend, sin attendees ni datos personales.
+   - Consultas por página: 1-2 agregaciones (próximos y, si no llenan la
+     página, pasados) + 1 para los creadores. Sin N+1.
+------------------------------------------------------------- */
+const CLUB_EVENTS_PAGE_DEFAULT = 20;
+const CLUB_EVENTS_PAGE_MAX = 50;
+const encodeEventsCursor = (c) => Buffer.from(JSON.stringify(c)).toString("base64url");
+function decodeEventsCursor(raw) {
+  try {
+    const c = JSON.parse(Buffer.from(String(raw), "base64url").toString("utf8"));
+    if (!c || (c.s !== "u" && c.s !== "p")) return null;
+    if (!/^[a-fA-F0-9]{24}$/.test(String(c.i || ""))) return null;
+    if (c.t !== null && !Number.isFinite(c.t)) return null;
+    return c;
+  } catch (_) {
+    return null;
+  }
+}
+
+router.get("/:id/events", optionalAnyAuth, async (req, res) => {
+  try {
+    const user = await User.findOne(userKeyFilter(req.params.id))
+      .select("_id role firebaseUid email suspendedAt blockedUsers")
+      .lean();
+    if (!user || user.role !== "club") return res.status(404).json({ message: "Usuario no encontrado" });
+    const viewer = await resolveViewer(req);
+    if (hiddenProfile(viewer, user)) return res.status(404).json({ message: "Usuario no encontrado" });
+
+    const limitRaw = parseInt(req.query.limit, 10);
+    const limit = Number.isFinite(limitRaw)
+      ? Math.min(Math.max(limitRaw, 1), CLUB_EVENTS_PAGE_MAX)
+      : CLUB_EVENTS_PAGE_DEFAULT;
+    let cursor = null;
+    if (req.query.cursor) {
+      cursor = decodeEventsCursor(req.query.cursor);
+      if (!cursor) return res.status(400).json({ message: "Cursor no válido", reason: "invalid_cursor" });
+    }
+
+    const { clubUserPublishedEventsFilter } = require("../utils/clubEvents");
+    const filter = await clubUserPublishedEventsFilter(user);
+    const now = new Date();
+    const whenExpr = { $ifNull: ["$startAt", "$date"] };
+
+    // Un tramo: s 'u' (próximos, ascendente) o 'p' (pasados, descendente)
+    const segment = async (s, after, n) => {
+      const upcoming = s === "u";
+      const dir = upcoming ? 1 : -1;
+      const pipeline = [
+        { $match: filter },
+        { $project: { qrToken: 0 } }, // secreto del QR: nunca (en find va con select:false)
+        { $addFields: { _when: whenExpr } },
+        { $addFields: { _end: { $ifNull: ["$endAt", "$_when"] } } },
+        { $match: upcoming ? { _end: { $gte: now } } : { $expr: { $not: [{ $gte: ["$_end", now] }] } } },
+      ];
+      if (after) {
+        const t = after.t === null ? null : new Date(after.t);
+        const i = new mongoose.Types.ObjectId(after.i);
+        const cmp = upcoming ? "$gt" : "$lt";
+        pipeline.push({
+          $match: {
+            $expr: {
+              $or: [
+                { [cmp]: ["$_when", t] },
+                { $and: [{ $eq: ["$_when", t] }, { [cmp]: ["$_id", i] }] },
+              ],
+            },
+          },
+        });
+      }
+      pipeline.push({ $sort: { _when: dir, _id: dir } }, { $limit: n });
+      return Event.aggregate(pipeline);
+    };
+
+    // Página: sigue en el tramo del cursor; si los próximos no la llenan, pasados
+    let rows = [];
+    let lastSeg = cursor ? cursor.s : "u";
+    if (lastSeg === "u") {
+      rows = (await segment("u", cursor, limit + 1)).map((e) => ({ e, s: "u" }));
+    }
+    if (rows.length <= limit) {
+      const pastAfter = cursor && cursor.s === "p" ? cursor : null;
+      const need = limit + 1 - rows.length;
+      const past = await segment("p", pastAfter, need);
+      rows = rows.concat(past.map((e) => ({ e, s: "p" })));
+    }
+    const hasMore = rows.length > limit;
+    const page = rows.slice(0, limit);
+    const last = page[page.length - 1];
+    const nextCursor =
+      hasMore && last
+        ? encodeEventsCursor({ s: last.s, t: last.e._when ? new Date(last.e._when).getTime() : null, i: String(last.e._id) })
+        : null;
+
+    // Creadores (como el populate de GET /api/events): UNA consulta por página
+    const creatorIds = [...new Set(page.map((r) => r.e.createdBy && String(r.e.createdBy)).filter(Boolean))];
+    const creators = creatorIds.length
+      ? await User.find({ _id: { $in: creatorIds } }).select("username phoneNumber profilePicture displayName").lean()
+      : [];
+    const creatorById = new Map(creators.map((u) => [String(u._id), u]));
+
+    const { formatEventCard } = require("./eventRoutes");
+    const viewerId = viewer && viewer._id ? String(viewer._id) : "";
+    const items = page.map(({ e }) => {
+      const { _when, _end, ...ev } = e; // eslint-disable-line no-unused-vars
+      ev.createdBy = ev.createdBy ? creatorById.get(String(ev.createdBy)) || null : null;
+      return formatEventCard(req, ev, viewerId);
+    });
+
+    return res.json({ items, nextCursor });
+  } catch (err) {
+    console.error("[GET /users/:id/events]", err);
+    return res.status(500).json({ message: "Error obteniendo los eventos" });
   }
 });
 
