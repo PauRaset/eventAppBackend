@@ -39,7 +39,22 @@ const {
   suggestUsernames,
   checkUsernameChange,
   instagramHandle,
+  normalizeInstagram,
 } = require("../utils/onboarding");
+
+/**
+ * Instagram en /ensure y /update: "razz", "@razz" o el enlace -> la misma URL
+ * que guarda PATCH /api/users/me (normalizeInstagram). Vacío lo borra. Un
+ * valor no válido se IGNORA (sin 400, la app lo envía por aquí: no debe
+ * romperse) y se conserva el que hubiera. Otro tipo (o no enviado): nada.
+ * Antes, "razz" se guardaba como "https://razz" y no salía el botón.
+ */
+function applyInstagram(user, raw) {
+  if (typeof raw !== "string") return;
+  const ig = normalizeInstagram(raw);
+  if (!ig) return;
+  user.instagram = ig.skip ? "" : ig.value;
+}
 const { clubUserPublishedEventsCount } = require("../utils/clubEvents");
 const { Types: { ObjectId } } = mongoose;
 
@@ -311,13 +326,8 @@ router.post("/ensure", anyAuth, ensureUserId, async (req, res) => {
       user.entName = val;
     }
 
-    // Instagram: normalizar igual que en /update
-    if (typeof instagram === "string") {
-      let val = instagram.trim();
-      if (val.startsWith("@")) val = `https://instagram.com/${val.slice(1)}`;
-      if (val && !/^https?:\/\//i.test(val)) val = `https://${val}`;
-      user.instagram = val;
-    }
+    // Instagram: mismas reglas que PATCH /api/users/me (applyInstagram)
+    applyInstagram(user, instagram);
 
     // Bio opcional
     if (typeof bio === "string") {
@@ -438,13 +448,8 @@ router.put("/update", anyAuth, ensureUserId, async (req, res) => {
       user.profilePicture = '';
     }
 
-    // Instagram: normalizar a URL https; permitir "@usuario"
-    if (typeof instagram === 'string') {
-      let val = instagram.trim();
-      if (val.startsWith('@')) val = `https://instagram.com/${val.slice(1)}`;
-      if (val && !/^https?:\/\//i.test(val)) val = `https://${val}`;
-      user.instagram = val;
-    }
+    // Instagram: mismas reglas que PATCH /api/users/me (applyInstagram)
+    applyInstagram(user, instagram);
 
     // Bio: máx. 150 caracteres, sin HTML, sin espacios sobrantes (utils/bio.js)
     if (typeof bio === 'string') {
