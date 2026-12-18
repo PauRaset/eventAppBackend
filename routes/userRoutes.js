@@ -5,6 +5,7 @@ const path = require("path");
 const fs = require("fs");
 const multer = require("multer");
 const sharp = require("sharp");
+const mongoose = require("mongoose");
 
 const User = require("../models/User");
 const Event = require("../models/Event");
@@ -56,7 +57,10 @@ const {
   currentTermsVersion,
   missingOnboarding,
   onboardingFields,
+  instagramHandle,
 } = require("../utils/onboarding");
+const { clubUserPublishedEventsCount } = require("../utils/clubEvents");
+const { syncOwnedClubName } = require("../utils/clubOwner"); // nombre del Club al cambiar entityName
 
 // Inicializa firebase-admin (igual que en eventRoutes)
 require("../middlewares/firebaseAdmin");
@@ -527,6 +531,7 @@ router.get("/me", anyAuth, ensureUserId, async (req, res) => {
       profilePicture: u.profilePicture || "",
       profilePictureUrl: absUrlFromUpload(req, avatarRaw),
       bio: u.bio || "",
+      instagram: u.instagram || "",
       isPrivate: !!u.isPrivate,
       privacySettings: u.privacySettings || {},
       attendancesVisibility: u.attendancesVisibility || u.privacySettings?.attendancesVisibility || "followers",
@@ -546,7 +551,8 @@ router.get("/me", anyAuth, ensureUserId, async (req, res) => {
 
 /* -------------------------------------------------------------
    PATCH/PUT /api/users/me  (actualiza perfil)
-   Campos permitidos: username, entName, wUser, isPrivate y privacidad
+   Campos permitidos: username, entName, entityName, wUser, instagram
+   (o instagramUrl / instagramId), bio, isPrivate y privacidad
    ($set parcial: solo los que llegan; un valor inválido -> 400 sin tocar nada).
    `role` NO: el rol solo lo fija el backend en sus flujos (alta, aprobación
    de un club desde el admin del registro). Si llega, se ignora en silencio
@@ -565,6 +571,30 @@ function sanitizeProfileUpdate(body = {}) {
   const set = {};
   for (const k of ["username", "entName", "wUser"]) {
     if (typeof body[k] !== "undefined") set[k] = body[k];
+  }
+  // Nombre visible (portal de clubs): como PUT /api/auth/update, se guarda en
+  // entityName y entName; vacío o de otro tipo se ignora.
+  if (typeof body.entityName === "string" && body.entityName.trim()) {
+    set.entityName = body.entityName.trim();
+    set.entName = set.entityName;
+  }
+  // Instagram: el portal lo envía como instagramId (usuario) e instagramUrl;
+  // la app, como instagram. Se usa el primero que llegue (instagram,
+  // instagramUrl, instagramId), con las reglas del alta, y se guarda como URL
+  // en User.instagram. Vacío (o null) lo borra; no válido -> 400.
+  // Nunca se escribe en User.instagramId (índice único, reservado).
+  const igKey = ["instagram", "instagramUrl", "instagramId"].find((k) => typeof body[k] !== "undefined");
+  if (igKey) {
+    const ig = normalizeInstagram(body[igKey]);
+    if (!ig) {
+      return {
+        error: {
+          status: 400,
+          body: { error: "invalid_instagram", message: "El usuario o enlace de Instagram no es válido." },
+        },
+      };
+    }
+    set.instagram = ig.skip ? "" : ig.value;
   }
   if (typeof body.bio !== "undefined") {
     const bio = cleanBio(body.bio);
@@ -593,6 +623,10 @@ async function updateMeHandler(req, res) {
       if (check.unchanged) delete update.username;
       else update.username = check.value;
     }
+    // Nombre visible nuevo: datos de antes para copiarlo a su Club (cuenta club)
+    const nameBefore = typeof update.entityName !== "undefined"
+      ? await User.findById(req.user.id).select("_id role firebaseUid email entityName").lean()
+      : null;
     // ¿Pasa de privado a público? (para aceptar después sus solicitudes pendientes)
     const wasPrivate = update.isPrivate === false
       ? !!(await User.findById(req.user.id).select("isPrivate").lean())?.isPrivate
@@ -603,6 +637,8 @@ async function updateMeHandler(req, res) {
       : await User.findById(req.user.id).lean();
     if (!user) return res.status(404).json({ message: "Usuario no encontrado" });
     if (wasPrivate && !user.isPrivate) await acceptPendingOnPublic(user._id);
+    // Cuenta club con nombre nuevo: también el name de su Club (nunca el slug)
+    if (nameBefore && nameBefore.entityName !== user.entityName) await syncOwnedClubName(nameBefore, user.entityName);
 
     return res.json({
       _id: user._id,
@@ -612,6 +648,7 @@ async function updateMeHandler(req, res) {
       wUser: user.wUser || "",
       role: user.role || null,
       bio: user.bio || "",
+      instagram: user.instagram || "",
       isPrivate: !!user.isPrivate,
       privacySettings: user.privacySettings || {},
       attendancesVisibility: user.attendancesVisibility || user.privacySettings?.attendancesVisibility || "followers",
@@ -991,6 +1028,131 @@ router.get("/:id/attending", optionalAnyAuth, async (req, res) => {
   }
 });
 
+/* -------------------------------------------------------------
+   EVENTOS DE UN CLUB (perfil público)
+   GET /api/users/:id/events?limit=&cursor=  -> { items, nextCursor }
+   - Solo usuarios con rol club (si no, 404). Bloqueo o suspensión: 404.
+   - Eventos PUBLICADOS con el mismo criterio que eventsCount del perfil
+     (utils/clubEvents.clubUserPublishedEventsFilter).
+   - Orden: primero los próximos (no terminados: endAt o, si falta, la fecha
+     >= ahora), del más cercano al más lejano; después los pasados, del más
+     reciente al más antiguo. Fecha = startAt o, en eventos antiguos, date.
+   - Cada evento: el mismo objeto que GET /api/events (formatEventCard):
+     attendeesCount + iAttend, sin attendees ni datos personales.
+   - Consultas por página: 1-2 agregaciones (próximos y, si no llenan la
+     página, pasados) + 1 para los creadores. Sin N+1.
+------------------------------------------------------------- */
+const CLUB_EVENTS_PAGE_DEFAULT = 20;
+const CLUB_EVENTS_PAGE_MAX = 50;
+const encodeEventsCursor = (c) => Buffer.from(JSON.stringify(c)).toString("base64url");
+function decodeEventsCursor(raw) {
+  try {
+    const c = JSON.parse(Buffer.from(String(raw), "base64url").toString("utf8"));
+    if (!c || (c.s !== "u" && c.s !== "p")) return null;
+    if (!/^[a-fA-F0-9]{24}$/.test(String(c.i || ""))) return null;
+    if (c.t !== null && !Number.isFinite(c.t)) return null;
+    return c;
+  } catch (_) {
+    return null;
+  }
+}
+
+router.get("/:id/events", optionalAnyAuth, async (req, res) => {
+  try {
+    const user = await User.findOne(userKeyFilter(req.params.id))
+      .select("_id role firebaseUid email suspendedAt blockedUsers")
+      .lean();
+    if (!user || user.role !== "club") return res.status(404).json({ message: "Usuario no encontrado" });
+    const viewer = await resolveViewer(req);
+    if (hiddenProfile(viewer, user)) return res.status(404).json({ message: "Usuario no encontrado" });
+
+    const limitRaw = parseInt(req.query.limit, 10);
+    const limit = Number.isFinite(limitRaw)
+      ? Math.min(Math.max(limitRaw, 1), CLUB_EVENTS_PAGE_MAX)
+      : CLUB_EVENTS_PAGE_DEFAULT;
+    let cursor = null;
+    if (req.query.cursor) {
+      cursor = decodeEventsCursor(req.query.cursor);
+      if (!cursor) return res.status(400).json({ message: "Cursor no válido", reason: "invalid_cursor" });
+    }
+
+    const { clubUserPublishedEventsFilter } = require("../utils/clubEvents");
+    const filter = await clubUserPublishedEventsFilter(user);
+    const now = new Date();
+    const whenExpr = { $ifNull: ["$startAt", "$date"] };
+
+    // Un tramo: s 'u' (próximos, ascendente) o 'p' (pasados, descendente)
+    const segment = async (s, after, n) => {
+      const upcoming = s === "u";
+      const dir = upcoming ? 1 : -1;
+      const pipeline = [
+        { $match: filter },
+        { $project: { qrToken: 0 } }, // secreto del QR: nunca (en find va con select:false)
+        { $addFields: { _when: whenExpr } },
+        { $addFields: { _end: { $ifNull: ["$endAt", "$_when"] } } },
+        { $match: upcoming ? { _end: { $gte: now } } : { $expr: { $not: [{ $gte: ["$_end", now] }] } } },
+      ];
+      if (after) {
+        const t = after.t === null ? null : new Date(after.t);
+        const i = new mongoose.Types.ObjectId(after.i);
+        const cmp = upcoming ? "$gt" : "$lt";
+        pipeline.push({
+          $match: {
+            $expr: {
+              $or: [
+                { [cmp]: ["$_when", t] },
+                { $and: [{ $eq: ["$_when", t] }, { [cmp]: ["$_id", i] }] },
+              ],
+            },
+          },
+        });
+      }
+      pipeline.push({ $sort: { _when: dir, _id: dir } }, { $limit: n });
+      return Event.aggregate(pipeline);
+    };
+
+    // Página: sigue en el tramo del cursor; si los próximos no la llenan, pasados
+    let rows = [];
+    let lastSeg = cursor ? cursor.s : "u";
+    if (lastSeg === "u") {
+      rows = (await segment("u", cursor, limit + 1)).map((e) => ({ e, s: "u" }));
+    }
+    if (rows.length <= limit) {
+      const pastAfter = cursor && cursor.s === "p" ? cursor : null;
+      const need = limit + 1 - rows.length;
+      const past = await segment("p", pastAfter, need);
+      rows = rows.concat(past.map((e) => ({ e, s: "p" })));
+    }
+    const hasMore = rows.length > limit;
+    const page = rows.slice(0, limit);
+    const last = page[page.length - 1];
+    const nextCursor =
+      hasMore && last
+        ? encodeEventsCursor({ s: last.s, t: last.e._when ? new Date(last.e._when).getTime() : null, i: String(last.e._id) })
+        : null;
+
+    // Creadores (como el populate de GET /api/events): UNA consulta por página
+    const creatorIds = [...new Set(page.map((r) => r.e.createdBy && String(r.e.createdBy)).filter(Boolean))];
+    const creators = creatorIds.length
+      ? await User.find({ _id: { $in: creatorIds } }).select("username phoneNumber profilePicture displayName").lean()
+      : [];
+    const creatorById = new Map(creators.map((u) => [String(u._id), u]));
+
+    const { formatEventCard } = require("./eventRoutes");
+    const viewerId = viewer && viewer._id ? String(viewer._id) : "";
+    const items = page.map(({ e }) => {
+      const { _when, _end, ...ev } = e; // eslint-disable-line no-unused-vars
+      ev.createdBy = ev.createdBy ? creatorById.get(String(ev.createdBy)) || null : null;
+      return formatEventCard(req, ev, viewerId);
+    });
+
+    return res.json({ items, nextCursor });
+  } catch (err) {
+    console.error("[GET /users/:id/events]", err);
+    return res.status(500).json({ message: "Error obteniendo los eventos" });
+  }
+});
+
 // GET /api/users/:id  -> admite _id Mongo, firebaseUid o username (NO teléfono)
 router.get("/:id", optionalAnyAuth, async (req, res) => {
   try {
@@ -999,7 +1161,8 @@ router.get("/:id", optionalAnyAuth, async (req, res) => {
       // Incluimos posibles campos sociales si existen (arrays o counters)
       .select(
         // phoneNumber: solo para detectar usernames sacados del teléfono; nunca se devuelve
-        "username displayName phoneNumber profilePicture bio suspendedAt followers following followersCount followingCount firebaseUid isPrivate privacySettings attendancesVisibility momentsVisibility locationVisibility"
+        // role/instagram: perfil público; email: solo para encontrar su Club (eventsCount), nunca se devuelve
+        "username displayName entityName entName phoneNumber profilePicture bio suspendedAt followers following followersCount followingCount firebaseUid isPrivate privacySettings attendancesVisibility momentsVisibility locationVisibility role instagram email"
       )
       .lean();
 
@@ -1050,11 +1213,25 @@ router.get("/:id", optionalAnyAuth, async (req, res) => {
       attendancesCount = 0;
     }
 
+    // Clubs: número de eventos publicados (null = no es club -> no se envía)
+    let eventsCount = null;
+    if (user.role === "club") {
+      try {
+        eventsCount = await clubUserPublishedEventsCount(user);
+      } catch (_) {
+        eventsCount = 0;
+      }
+    }
+
     return res.json({
       id: String(user._id || id),
       // El dueño ve su username guardado; los demás, el público (nunca del teléfono)
       username: isOwner ? user.username || "" : publicUsername(user),
-      displayName: user.displayName ? (isOwner ? user.displayName : publicDisplayName(user)) : "",
+      // Nombre público real (como GET /api/auth/:userId): club -> entityName o
+      // entName; usuario -> su nombre visible (entityName) o, si no, el
+      // username público. Nunca algo sacado del teléfono (alias neutro).
+      // Antes leía user.displayName, que no existe en el esquema: siempre "".
+      displayName: publicDisplayName(user),
       profilePicture: user.profilePicture || null,
       avatarUrl: absUrlFromUpload(req, user.profilePicture),
       // La bio se ve siempre, también en un perfil privado (como en Instagram)
@@ -1075,6 +1252,11 @@ router.get("/:id", optionalAnyAuth, async (req, res) => {
       canSeeAttendances,
       canSeeMoments,
       canSeeLocation,
+      // Solo "club" o "spectator" (cualquier otro valor guardado -> "spectator")
+      role: user.role === "club" ? "club" : "spectator",
+      // Lo decide el usuario: se ve siempre, también en un perfil privado (como la bio)
+      instagram: instagramHandle(user.instagram),
+      ...(eventsCount !== null ? { eventsCount } : {}),
     });
   } catch (err) {
     console.error("[GET /users/:id]", err);

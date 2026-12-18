@@ -38,7 +38,25 @@ const {
   isUsernameTaken,
   suggestUsernames,
   checkUsernameChange,
+  instagramHandle,
+  normalizeInstagram,
 } = require("../utils/onboarding");
+
+/**
+ * Instagram en /ensure y /update: "razz", "@razz" o el enlace -> la misma URL
+ * que guarda PATCH /api/users/me (normalizeInstagram). Vacío lo borra. Un
+ * valor no válido se IGNORA (sin 400, la app lo envía por aquí: no debe
+ * romperse) y se conserva el que hubiera. Otro tipo (o no enviado): nada.
+ * Antes, "razz" se guardaba como "https://razz" y no salía el botón.
+ */
+function applyInstagram(user, raw) {
+  if (typeof raw !== "string") return;
+  const ig = normalizeInstagram(raw);
+  if (!ig) return;
+  user.instagram = ig.skip ? "" : ig.value;
+}
+const { clubUserPublishedEventsCount } = require("../utils/clubEvents");
+const { syncOwnedClubName } = require("../utils/clubOwner"); // nombre del Club al cambiar entityName
 const { Types: { ObjectId } } = mongoose;
 
 function isValidObjectId(v) {
@@ -302,6 +320,9 @@ router.post("/ensure", anyAuth, ensureUserId, async (req, res) => {
       user.username = normUsername;
     }
 
+    // Para copiar el nombre a su Club si cambia (cuenta club; datos de antes)
+    const nameBefore = { _id: user._id, role: user.role, firebaseUid: user.firebaseUid, email: user.email, entityName: user.entityName };
+
     // displayName -> lo usamos como entityName / entName en spectators
     if (typeof displayName === "string" && displayName.trim()) {
       const val = displayName.trim();
@@ -309,13 +330,8 @@ router.post("/ensure", anyAuth, ensureUserId, async (req, res) => {
       user.entName = val;
     }
 
-    // Instagram: normalizar igual que en /update
-    if (typeof instagram === "string") {
-      let val = instagram.trim();
-      if (val.startsWith("@")) val = `https://instagram.com/${val.slice(1)}`;
-      if (val && !/^https?:\/\//i.test(val)) val = `https://${val}`;
-      user.instagram = val;
-    }
+    // Instagram: mismas reglas que PATCH /api/users/me (applyInstagram)
+    applyInstagram(user, instagram);
 
     // Bio opcional
     if (typeof bio === "string") {
@@ -328,6 +344,8 @@ router.post("/ensure", anyAuth, ensureUserId, async (req, res) => {
     }
 
     await user.save();
+    // Cuenta club con nombre nuevo: también el name de su Club (nunca el slug)
+    if (user.entityName !== nameBefore.entityName) await syncOwnedClubName(nameBefore, user.entityName);
 
     const status = onboardingFields(user);
     return res.json({
@@ -424,6 +442,10 @@ router.put("/update", anyAuth, ensureUserId, async (req, res) => {
     if (usernameCheck.ok === false) return res.status(usernameCheck.status).json(usernameCheck.body);
     if (usernameCheck.ok) user.username = usernameCheck.value;
 
+    // Para copiar el nombre a su Club si cambia (cuenta club; email de antes:
+    // el Club puede tener como dueño el email anterior)
+    const nameBefore = { _id: user._id, role: user.role, firebaseUid: user.firebaseUid, email: user.email, entityName: user.entityName };
+
     // Campos legacy (clubs)
     if (typeof email === 'string' && email.trim()) user.email = cleanEmail(email);
     if (typeof entityName === 'string' && entityName.trim()) {
@@ -436,13 +458,8 @@ router.put("/update", anyAuth, ensureUserId, async (req, res) => {
       user.profilePicture = '';
     }
 
-    // Instagram: normalizar a URL https; permitir "@usuario"
-    if (typeof instagram === 'string') {
-      let val = instagram.trim();
-      if (val.startsWith('@')) val = `https://instagram.com/${val.slice(1)}`;
-      if (val && !/^https?:\/\//i.test(val)) val = `https://${val}`;
-      user.instagram = val;
-    }
+    // Instagram: mismas reglas que PATCH /api/users/me (applyInstagram)
+    applyInstagram(user, instagram);
 
     // Bio: máx. 150 caracteres, sin HTML, sin espacios sobrantes (utils/bio.js)
     if (typeof bio === 'string') {
@@ -461,6 +478,8 @@ router.put("/update", anyAuth, ensureUserId, async (req, res) => {
     }
 
     await user.save();
+    // Cuenta club con nombre nuevo: también el name de su Club (nunca el slug)
+    if (user.entityName !== nameBefore.entityName) await syncOwnedClubName(nameBefore, user.entityName);
     // De privado a público: se aceptan sus solicitudes pendientes (sin error si falla:
     // el cambio ya está guardado)
     if (wasPrivate && !user.isPrivate) {
@@ -1008,6 +1027,15 @@ router.get("/:userId", anyAuth, ensureUserId, async (req, res) => {
       : String(pic).startsWith("http")
         ? String(pic)
         : `${base}${String(pic).startsWith("/") ? pic : `/${pic}`}`;
+    // Clubs: eventos publicados (mismo cálculo que GET /api/users/:id)
+    let eventsCount = null;
+    if (user.role === "club") {
+      try {
+        eventsCount = await clubUserPublishedEventsCount(user);
+      } catch (_) {
+        eventsCount = 0;
+      }
+    }
     res.json({
       _id: user._id,
       id: String(user._id),
@@ -1023,6 +1051,10 @@ router.get("/:userId", anyAuth, ensureUserId, async (req, res) => {
       isFollowing: rel.isFollowing,
       requestPending: rel.requestPending,
       followsMe: rel.followsMe,
+      // Como GET /api/users/:id
+      role: user.role === "club" ? "club" : "spectator",
+      instagram: instagramHandle(user.instagram),
+      ...(eventsCount !== null ? { eventsCount } : {}),
     });
   } catch (error) {
     res.status(500).json({ message: "Error al obtener el usuario" });

@@ -5153,3 +5153,8 @@ module.exports.usableEmailForTickets = usableEmailForTickets;
 // Página pública del promotor (routes/publicPromoterRoutes.js)
 module.exports.formatEventCard = formatEventCard;
 module.exports.absUrlFromUpload = absUrlFromUpload;
+// Home y buscador (routes/homeRoutes.js, routes/discoverRoutes.js): mismas reglas
+// de entradas (quién las ve), de fin de un evento y de categorías.
+module.exports.ticketViewerFilter = ticketViewerFilter;
+module.exports.eventTimes = eventTimes;
+module.exports.parseCategoriesMaybe = parseCategoriesMaybe;
