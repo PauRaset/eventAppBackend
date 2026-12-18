@@ -60,6 +60,7 @@ const {
   instagramHandle,
 } = require("../utils/onboarding");
 const { clubUserPublishedEventsCount } = require("../utils/clubEvents");
+const { syncOwnedClubName } = require("../utils/clubOwner"); // nombre del Club al cambiar entityName
 
 // Inicializa firebase-admin (igual que en eventRoutes)
 require("../middlewares/firebaseAdmin");
@@ -622,6 +623,10 @@ async function updateMeHandler(req, res) {
       if (check.unchanged) delete update.username;
       else update.username = check.value;
     }
+    // Nombre visible nuevo: datos de antes para copiarlo a su Club (cuenta club)
+    const nameBefore = typeof update.entityName !== "undefined"
+      ? await User.findById(req.user.id).select("_id role firebaseUid email entityName").lean()
+      : null;
     // ¿Pasa de privado a público? (para aceptar después sus solicitudes pendientes)
     const wasPrivate = update.isPrivate === false
       ? !!(await User.findById(req.user.id).select("isPrivate").lean())?.isPrivate
@@ -632,6 +637,8 @@ async function updateMeHandler(req, res) {
       : await User.findById(req.user.id).lean();
     if (!user) return res.status(404).json({ message: "Usuario no encontrado" });
     if (wasPrivate && !user.isPrivate) await acceptPendingOnPublic(user._id);
+    // Cuenta club con nombre nuevo: también el name de su Club (nunca el slug)
+    if (nameBefore && nameBefore.entityName !== user.entityName) await syncOwnedClubName(nameBefore, user.entityName);
 
     return res.json({
       _id: user._id,

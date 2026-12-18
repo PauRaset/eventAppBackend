@@ -56,6 +56,7 @@ function applyInstagram(user, raw) {
   user.instagram = ig.skip ? "" : ig.value;
 }
 const { clubUserPublishedEventsCount } = require("../utils/clubEvents");
+const { syncOwnedClubName } = require("../utils/clubOwner"); // nombre del Club al cambiar entityName
 const { Types: { ObjectId } } = mongoose;
 
 function isValidObjectId(v) {
@@ -319,6 +320,9 @@ router.post("/ensure", anyAuth, ensureUserId, async (req, res) => {
       user.username = normUsername;
     }
 
+    // Para copiar el nombre a su Club si cambia (cuenta club; datos de antes)
+    const nameBefore = { _id: user._id, role: user.role, firebaseUid: user.firebaseUid, email: user.email, entityName: user.entityName };
+
     // displayName -> lo usamos como entityName / entName en spectators
     if (typeof displayName === "string" && displayName.trim()) {
       const val = displayName.trim();
@@ -340,6 +344,8 @@ router.post("/ensure", anyAuth, ensureUserId, async (req, res) => {
     }
 
     await user.save();
+    // Cuenta club con nombre nuevo: también el name de su Club (nunca el slug)
+    if (user.entityName !== nameBefore.entityName) await syncOwnedClubName(nameBefore, user.entityName);
 
     const status = onboardingFields(user);
     return res.json({
@@ -436,6 +442,10 @@ router.put("/update", anyAuth, ensureUserId, async (req, res) => {
     if (usernameCheck.ok === false) return res.status(usernameCheck.status).json(usernameCheck.body);
     if (usernameCheck.ok) user.username = usernameCheck.value;
 
+    // Para copiar el nombre a su Club si cambia (cuenta club; email de antes:
+    // el Club puede tener como dueño el email anterior)
+    const nameBefore = { _id: user._id, role: user.role, firebaseUid: user.firebaseUid, email: user.email, entityName: user.entityName };
+
     // Campos legacy (clubs)
     if (typeof email === 'string' && email.trim()) user.email = cleanEmail(email);
     if (typeof entityName === 'string' && entityName.trim()) {
@@ -468,6 +478,8 @@ router.put("/update", anyAuth, ensureUserId, async (req, res) => {
     }
 
     await user.save();
+    // Cuenta club con nombre nuevo: también el name de su Club (nunca el slug)
+    if (user.entityName !== nameBefore.entityName) await syncOwnedClubName(nameBefore, user.entityName);
     // De privado a público: se aceptan sus solicitudes pendientes (sin error si falla:
     // el cambio ya está guardado)
     if (wasPrivate && !user.isPrivate) {
