@@ -193,6 +193,17 @@ function normalizeInstagram(raw) {
   return { value: `https://instagram.com/${handle}` };
 }
 
+/**
+ * Para el perfil público: el usuario de Instagram guardado (URL, "@usuario" o
+ * "usuario"), sin @ ni URL, con las mismas reglas que normalizeInstagram.
+ * -> "usuario" | null (vacío o no válido)
+ */
+function instagramHandle(raw) {
+  const r = normalizeInstagram(raw);
+  if (!r || !r.value) return null;
+  return r.value.slice("https://instagram.com/".length);
+}
+
 /* ------------------------------ Estado del alta ----------------------------- */
 
 /** ¿El username lo eligió el usuario? (no un alias automático ni algo sacado del teléfono) */
@@ -260,6 +271,7 @@ module.exports = {
   checkUsernameChange,
   cleanDisplayName,
   normalizeInstagram,
+  instagramHandle,
   missingOnboarding,
   isUnderage,
   onboardingFields,

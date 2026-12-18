@@ -61,4 +61,33 @@ async function clubEventsFilter(club) {
   return { $or: or };
 }
 
-module.exports = { eventBelongsToClub, clubEventsFilter };
+/**
+ * Eventos PUBLICADOS de un usuario con rol club (perfil público). Unión de:
+ *  - los que la app y el portal guardan con su _id (createdBy / clubId / club =
+ *    _id del User club; criterio de GET /api/events/mine), y
+ *  - los de su documento Club, si tiene (clubEventsFilter: el Club cuyo
+ *    ownerUserId es su _id, uid o email; el más antiguo, como utils/clubOwner).
+ * Consultas fijas: buscar su Club (+ sus personas) y UN countDocuments. Sin N+1.
+ * Devuelve null si el usuario no es club.
+ */
+async function clubUserPublishedEventsCount(user) {
+  if (!user || user.role !== 'club' || !user._id) return null;
+  const Club = require('../models/Club');
+  const Event = require('../models/Event');
+  const uid = new mongoose.Types.ObjectId(String(user._id));
+  const or = [{ createdBy: uid }, { clubId: String(uid) }, { club: uid }];
+
+  const keys = [String(uid), user.firebaseUid].filter(Boolean).map(String);
+  const clubOr = [{ ownerUserId: { $in: keys } }];
+  const email = cleanEmail(user.email);
+  if (email) clubOr.push({ ownerUserId: new RegExp(`^${escapeRe(email)}$`, 'i') });
+  const club = await Club.findOne({ $or: clubOr })
+    .sort({ createdAt: 1, _id: 1 })
+    .select('_id ownerUserId managers')
+    .lean();
+  if (club) or.push(...(await clubEventsFilter(club)).$or);
+
+  return Event.countDocuments({ isPublished: { $ne: false }, $or: or });
+}
+
+module.exports = { eventBelongsToClub, clubEventsFilter, clubUserPublishedEventsCount };
