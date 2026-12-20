@@ -20,7 +20,7 @@ const MONGO_URI =
 async function main() {
   if (!MONGO_URI) throw new Error("Missing MONGO_URI (or MONGODB_URI / DATABASE_URL) in environment.");
 
-  await mongoose.connect(MONGO_URI);
+  await mongoose.connect(MONGO_URI, require("../utils/mongoOptions"));
   console.log("[listPlatformFeeOverrides] Conectado — SOLO LECTURA, no se escribirá nada\n");
 
   const events = await Event.find({ platformFeeEUR: { $ne: null } })

@@ -36,7 +36,7 @@ const MARKED = { ageGateFailedAt: { $ne: null } };
 
 async function main() {
   const apply = process.argv.includes("--apply");
-  await mongoose.connect(pickMongoUri());
+  await mongoose.connect(pickMongoUri(), require("../utils/mongoOptions"));
   console.log(
     `[resetAgeGate] Conectado — ${apply ? "MODO APPLY, se borrará la marca" : "MODO DRY-RUN (por defecto), no se escribirá nada"}\n`
   );

@@ -167,10 +167,7 @@ async function main() {
   const dryRun = process.argv.includes("--dry-run");
   if (dryRun) console.log("[reconcile] MODO DRY-RUN — mismas lecturas, no se escribe nada\n");
 
-  await mongoose.connect(pickMongoUri(), {
-    useNewUrlParser: true,
-    useUnifiedTopology: true,
-  });
+  await mongoose.connect(pickMongoUri(), require("../utils/mongoOptions"));
   console.log("[reconcile] Conectado a MongoDB");
 
   // Pasada 1

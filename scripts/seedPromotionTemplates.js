@@ -28,6 +28,7 @@ async function main() {
 
   console.log('[seed] Connecting to Mongo...');
   await mongoose.connect(uri, {
+    ...require('../utils/mongoOptions'),
     autoIndex: false, // en prod normalmente false; el índice unique ya lo crea tu app
   });
 

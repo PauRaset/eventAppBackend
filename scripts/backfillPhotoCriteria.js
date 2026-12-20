@@ -51,7 +51,7 @@ function criteriaKey(clubId, levelNumber, type) {
 
 async function main() {
   const dryRun = process.argv.includes("--dry-run");
-  await mongoose.connect(pickMongoUri());
+  await mongoose.connect(pickMongoUri(), require("../utils/mongoOptions"));
   console.log(`[backfillPhotoCriteria] Conectado${dryRun ? " — MODO DRY-RUN, no se escribirá nada" : ""}\n`);
 
   const s = {

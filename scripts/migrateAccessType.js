@@ -62,7 +62,7 @@ function line(ev, extra = "") {
 async function main() {
   const dryRun = process.argv.includes("--dry-run");
   const verbose = process.argv.includes("--verbose");
-  await mongoose.connect(pickMongoUri());
+  await mongoose.connect(pickMongoUri(), require("../utils/mongoOptions"));
   console.log(`[migrateAccessType] Conectado${dryRun ? " — MODO DRY-RUN, no se escribirá nada" : ""}\n`);
 
   // Lectura en bruto: el modelo aplicaría el defecto 'free_open' a los que no lo tienen.

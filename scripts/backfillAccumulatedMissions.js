@@ -95,7 +95,7 @@ function diffSnapshots(before, after) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  await mongoose.connect(pickMongoUri());
+  await mongoose.connect(pickMongoUri(), require("../utils/mongoOptions"));
   console.log(
     `[backfillAccumulatedMissions] Conectado${args.dryRun ? " — MODO DRY-RUN, no se escribirá nada" : ""}\n`
   );

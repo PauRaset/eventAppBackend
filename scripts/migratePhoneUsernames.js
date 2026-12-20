@@ -43,7 +43,7 @@ function isGeneratedFromPhone(username, phoneNumber) {
 
 async function main() {
   const dryRun = process.argv.includes("--dry-run");
-  await mongoose.connect(pickMongoUri());
+  await mongoose.connect(pickMongoUri(), require("../utils/mongoOptions"));
   console.log(`[migratePhoneUsernames] Conectado${dryRun ? " — MODO DRY-RUN, no se escribirá nada" : ""}\n`);
 
   const s = { candidates: 0, affected: 0, updated: 0, skipped: 0 };

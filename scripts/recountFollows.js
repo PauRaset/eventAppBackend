@@ -43,7 +43,7 @@ async function main() {
   const dryRun = process.argv.includes("--dry-run");
   const verbose = process.argv.includes("--verbose") || dryRun;
   const fixAsymmetric = process.argv.includes("--fix-asymmetric");
-  await mongoose.connect(pickMongoUri());
+  await mongoose.connect(pickMongoUri(), require("../utils/mongoOptions"));
   console.log(`[recountFollows] Conectado${dryRun ? " — MODO DRY-RUN, no se escribirá nada" : ""}\n`);
 
   const s = { reviewed: 0, wrong: 0, fixed: 0, skipped: 0, negative: 0, followersDelta: 0, followingDelta: 0 };

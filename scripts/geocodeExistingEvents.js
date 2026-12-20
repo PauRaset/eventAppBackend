@@ -32,10 +32,7 @@ async function main() {
 
   if (dryRun) console.log("[geocode] MODO DRY-RUN — no se escribirá nada\n");
 
-  await mongoose.connect(pickMongoUri(), {
-    useNewUrlParser: true,
-    useUnifiedTopology: true,
-  });
+  await mongoose.connect(pickMongoUri(), require("../utils/mongoOptions"));
   console.log("[geocode] Conectado a MongoDB");
 
   // Eventos pendientes: sin coordenadas, o con geoStatus pending/failed

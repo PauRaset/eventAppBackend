@@ -228,8 +228,9 @@ userSchema
   });
 
 // Índices útiles
-userSchema.index({ phoneNumber: 1 });
-userSchema.index({ firebaseUid: 1 });
+// phoneNumber y firebaseUid ya tienen su índice (unique + sparse) en el campo.
+// Las dos líneas { phoneNumber: 1 } / { firebaseUid: 1 } que había aquí nunca
+// crearon nada (mismo nombre que el del campo) y con useCreateIndex daban error.
 userSchema.index({ instagram: 1 });
 userSchema.index({ followersCount: 1 });
 userSchema.index({ followingCount: 1 });

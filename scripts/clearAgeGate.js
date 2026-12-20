@@ -40,7 +40,7 @@ async function main() {
     process.exit(1);
   }
 
-  await mongoose.connect(pickMongoUri());
+  await mongoose.connect(pickMongoUri(), require("../utils/mongoOptions"));
   console.log(`[clearAgeGate] Conectado${dryRun ? " — MODO DRY-RUN, no se escribirá nada" : ""}\n`);
 
   const _id = new mongoose.Types.ObjectId(userId);

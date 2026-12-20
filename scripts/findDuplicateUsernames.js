@@ -30,7 +30,7 @@ function pickMongoUri() {
 
 async function main() {
   const dryRun = process.argv.includes("--dry-run");
-  await mongoose.connect(pickMongoUri());
+  await mongoose.connect(pickMongoUri(), require("../utils/mongoOptions"));
   console.log(`[findDuplicateUsernames] Conectado — solo lectura${dryRun ? " (DRY-RUN)" : ""}\n`);
 
   // Agrupa con la misma comparación que usa la app (collation en, strength 2)

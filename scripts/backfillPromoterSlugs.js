@@ -24,7 +24,7 @@ async function main() {
   if (!MONGO_URI) throw new Error("Missing MONGO_URI (or MONGODB_URI / DATABASE_URL) in environment.");
   const dryRun = process.argv.includes("--dry-run");
 
-  await mongoose.connect(MONGO_URI);
+  await mongoose.connect(MONGO_URI, require("../utils/mongoOptions"));
   console.log(`[backfillPromoterSlugs] Conectado${dryRun ? " — MODO DRY-RUN, no se escribirá nada" : ""}\n`);
 
   // El índice único sparse debe existir antes de escribir (si no, dos slugs
