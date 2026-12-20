@@ -2734,6 +2734,8 @@ router.get("/my-tickets/full", anyAuth, ensureUserId, async (req, res) => {
         _sortStart: startMs,
         _upcoming: !ended,
         ticketId: String(t._id),
+        // Solo para el comprador: para reenviar el email (POST /my-tickets/:orderId/resend-email)
+        orderId: isOwnerRole && t.orderId ? String(t.orderId) : null,
         role, // 'owner' = la compré yo | 'assigned' = me la han dado
         givenBy: isOwnerRole
           ? null
@@ -2811,6 +2813,86 @@ router.get("/my-tickets/full", anyAuth, ensureUserId, async (req, res) => {
   } catch (err) {
     console.error("[GET /events/my-tickets/full] error:", err);
     return res.status(500).json({ message: "Error obteniendo tus entradas" });
+  }
+});
+
+/* ------------------------------------------------------------------
+   REENVIAR EL EMAIL DE LAS ENTRADAS (la app: "No me ha llegado el email")
+   POST /api/events/my-tickets/:orderId/resend-email
+   - Solo el COMPRADOR (orden suya, o entradas suyas por isTicketOwner; el
+     destinatario de una entrada asignada no). Si no, 404 (no se revela si existe).
+   - Siempre al email de la orden (nunca a otro: el QR es la entrada).
+   - Sin volver a emitir: las entradas válidas de la orden, QR por serial.
+   - Límites: 5 por hora y usuario, y 1 por orden cada 60 s.
+   -> 200 { ok, sentTo (enmascarado), tickets } | 404 order_not_found |
+      409 order_not_paid | 400 no_email | 404 no_tickets | 429 | 502 email_failed
+------------------------------------------------------------------- */
+const RESEND_EMAIL_COOLDOWN_MS = 60 * 1000;
+const resendEmailLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `u:${req.user.id}`,
+  handler: (_req, res) =>
+    res.status(429).json({ ok: false, reason: "rate_limited", message: "Demasiados reenvíos, inténtalo más tarde" }),
+});
+
+/** "ra****@gmail.com": la persona reconoce su email sin enseñarlo entero. */
+function maskEmail(email) {
+  const [user, domain] = String(email || "").split("@");
+  if (!user || !domain) return "";
+  const keep = user.length <= 2 ? 1 : 2;
+  return `${user.slice(0, keep)}${"*".repeat(Math.max(1, user.length - keep))}@${domain}`;
+}
+
+router.post("/my-tickets/:orderId/resend-email", anyAuth, ensureUserId, resendEmailLimiter, async (req, res) => {
+  try {
+    const { orderId } = req.params;
+    const notFound = () => res.status(404).json({ ok: false, reason: "order_not_found", message: "Pedido no encontrado" });
+    if (!mongoose.isValidObjectId(orderId)) return notFound();
+
+    const order = await Order.findById(orderId);
+    if (!order) return notFound();
+
+    // Comprador: la orden es suya o alguna entrada de la orden es suya (comprador, no asignada)
+    const owner = ticketOwnerFromRequest(req);
+    let isBuyer = !!order.userId && owner.ownerIds.includes(String(order.userId));
+    if (!isBuyer) {
+      const tks = await Ticket.find({ orderId: order._id }).select("ownerUserId email").lean();
+      isBuyer = tks.some((t) => isTicketOwner(t, owner));
+    }
+    if (!isBuyer) return notFound();
+
+    if (order.status !== "paid") {
+      return res.status(409).json({ ok: false, reason: "order_not_paid", message: "Este pedido no tiene entradas válidas" });
+    }
+    const toEmail = typeof order.email === "string" ? order.email.trim() : "";
+    if (!toEmail) return res.status(400).json({ ok: false, reason: "no_email", message: "El pedido no tiene email" });
+
+    // 1 por orden cada 60 s (reclamado de forma atómica: dos toques a la vez = un email)
+    const since = new Date(Date.now() - RESEND_EMAIL_COOLDOWN_MS);
+    const claimed = await Order.findOneAndUpdate(
+      { _id: order._id, $or: [{ emailResentAt: null }, { emailResentAt: { $lte: since } }] },
+      { $set: { emailResentAt: new Date() }, $inc: { emailResendCount: 1 } },
+      { new: true }
+    );
+    if (!claimed) {
+      return res.status(429).json({ ok: false, reason: "rate_limited", message: "Espera un minuto antes de volver a pedirlo" });
+    }
+
+    const { resendOrderTicketsEmail } = require("../utils/ticketEmailRetry");
+    const r = await resendOrderTicketsEmail(claimed, { logTag: "resend-email" });
+    if (r.error === "no_tickets") {
+      return res.status(404).json({ ok: false, reason: "no_tickets", message: "El pedido no tiene entradas válidas" });
+    }
+    if (!r.sent) {
+      return res.status(502).json({ ok: false, reason: "email_failed", message: "No se pudo enviar el email. Inténtalo más tarde" });
+    }
+    return res.json({ ok: true, sentTo: maskEmail(toEmail), tickets: r.tickets });
+  } catch (err) {
+    console.error("[POST /events/my-tickets/:orderId/resend-email] error:", err?.message || err);
+    return res.status(500).json({ ok: false, reason: "server_error", message: "Error reenviando el email" });
   }
 });
 

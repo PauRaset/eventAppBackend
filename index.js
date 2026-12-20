@@ -1507,6 +1507,9 @@ app.post('/api/debug/resend-ticket', express.json(), async (req, res) => {
 });
 } // fin DEBUG_ROUTES_ENABLED (send-test-email, resend-ticket)
 
+// Email de entradas: reintentos automáticos si falló en el webhook (máx. 3, sin reemitir)
+require("./utils/ticketEmailRetry").startTicketEmailRetryTimer();
+
 // ===== 404 =====
 app.use((_req, res) => res.status(404).send("Ruta no encontrada"));
 

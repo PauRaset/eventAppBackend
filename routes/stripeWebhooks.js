@@ -255,6 +255,8 @@ router2.post('/', express2.raw({ type: 'application/json' }), async (req, res) =
         seatLabel: order.channel === 'list' && order.promoterCode ? `Lista · ${order.promoterCode}` : '',
         logTag: 'stripe webhook',
         logContext: { sessionId },
+        // Si falla, se reintenta en segundo plano (máx. 3, sin volver a emitir)
+        scheduleRetry: true,
       });
     }
 

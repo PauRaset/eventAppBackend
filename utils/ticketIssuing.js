@@ -154,11 +154,25 @@ async function issueTicketsForOrder({ order, eventId, qty, ownerUserId, email })
   return { created, tickets: [...fromBefore, ...created] };
 }
 
+// Reintentos automáticos del email (utils/ticketEmailRetry.js): primero a los
+// 2 min; los siguientes los programa el propio reintento.
+const EMAIL_RETRY_FIRST_DELAY_MS = 2 * 60 * 1000;
+
+/** ¿Merece la pena reintentar este error? (sin email o con un email inválido, no) */
+function isRetryableEmailError(error) {
+  const msg = String(error || '');
+  if (!msg || msg === 'no_email') return false;
+  return !/Email destinatario inválido/i.test(msg);
+}
+
 /**
  * (c) Envía UN email con todas las entradas (PDF adjunto) y guarda
  * emailSentAt / emailLastTo / emailError / emailAttempts en la orden.
  * Nunca lanza: un fallo de email no deshace la emisión.
  * `seatLabel` (opcional) sale como "Entrada: ..." en el email y en el PDF.
+ * `attempts`: intentos seguidos de este envío (3 por defecto, como siempre).
+ * `scheduleRetry`: si falla (y el error se puede reintentar), deja la orden
+ * pendiente de reintento automático (emailRetryAt); lo usa el webhook.
  * Devuelve { sent, error? }.
  */
 async function sendOrderTicketsEmail({
@@ -171,6 +185,8 @@ async function sendOrderTicketsEmail({
   seatLabel = '',
   logTag = 'stripe webhook',
   logContext = {},
+  attempts = 3,
+  scheduleRetry = false,
 }) {
   try {
     const freshEvt = event || (await Event.findById(eventId).lean());
@@ -218,7 +234,7 @@ async function sendOrderTicketsEmail({
         ticketTheme,
         buyerName: '',
       },
-      { logTag }
+      { logTag, attempts }
     );
 
     try {
@@ -236,6 +252,10 @@ async function sendOrderTicketsEmail({
     try {
       order.emailError = String(e?.message || e).slice(0, 500);
       order.emailAttempts = (order.emailAttempts || 0) + 1;
+      // Reintento automático (solo el primero; los siguientes, ticketEmailRetry)
+      if (scheduleRetry && isRetryableEmailError(order.emailError) && !order.emailRetryAt && !(order.emailAutoRetries > 0)) {
+        order.emailRetryAt = new Date(Date.now() + EMAIL_RETRY_FIRST_DELAY_MS);
+      }
       await order.save();
     } catch (persistErr) {
       console.error(`[${logTag}] no se pudo guardar emailError:`, persistErr?.message || persistErr);
@@ -250,4 +270,5 @@ module.exports = {
   sendOrderTicketsEmail,
   sendTicketEmailWithRetry,
   qrPngForSerial,
+  isRetryableEmailError,
 };

@@ -98,6 +98,14 @@ const OrderSchema = new mongoose.Schema(
     emailAttempts: { type: Number, default: 0 },
     emailError:    { type: String, default: null },
     emailLastTo:   { type: String, default: null },
+    // Reintento automático del email de entradas si falla en el webhook
+    // (utils/ticketEmailRetry.js): cuándo toca el siguiente y cuántos se han
+    // hecho (máx. 3). Sin volver a emitir entradas.
+    emailRetryAt:      { type: Date,   default: null, index: { sparse: true } },
+    emailAutoRetries:  { type: Number, default: 0 },
+    // Reenvío pedido por el comprador (POST /api/events/my-tickets/:orderId/resend-email)
+    emailResentAt:     { type: Date,   default: null },
+    emailResendCount:  { type: Number, default: 0 },
 
     /* -------- Reserva de stock -------- */
     reservedQty:       { type: Number,  default: 0 },
