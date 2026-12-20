@@ -20,6 +20,7 @@ const ShareOpen = require("../models/ShareOpen");
 const { isPhotoMission } = require("../utils/photoMissions");
 const { getTemplatesForClub } = require("../utils/promotionTemplates");
 const { reviewPhoto, enqueuePhotoReview, getAutoApproveMin } = require("../utils/photoReview");
+const { purgeRejectedPhoto } = require("../utils/rejectedPhotos"); // foto rechazada = sin archivo
 const { makeToken } = require("../utils/ticketToken");
 const User = require("../models/User");
 const Notification = require("../models/Notification");
@@ -1581,6 +1582,7 @@ async function runPhotoReview({ eventId, photoId, imagePath, isMissionPhoto, pho
         console.warn("[photoReview] no se pudo borrar el archivo bloqueado:", imagePath, e?.message || e);
       }
       console.warn("[photoReview] foto BLOQUEADA por moderación y archivo borrado", { eventId: String(eventId), photoId });
+      await purgeRejectedPhoto(eventId, photoId); // la entrada se queda sin imagen
       if (isMissionPhoto) await notifyAiRejection(eventId, photoId);
       return;
     }
@@ -1747,6 +1749,26 @@ function isApprovedPhotoEntry(p) {
 
 function approvedOnly(list) {
   return Array.isArray(list) ? list.filter(isApprovedPhotoEntry) : [];
+}
+
+/**
+ * Fotos de los MOMENTOS del evento para quien mira: las aprobadas (para todos;
+ * las del muro, como siempre) y, SOLO para quien la subió, sus fotos aún
+ * pendientes de revisión, marcadas con status 'pending' e inReview true (la app
+ * las enseña como «En revisión»). Rechazadas y ocultas: nunca. Mismo orden.
+ */
+function momentsTiles(req, list, viewerId = req.user?.id || null) {
+  const me = viewerId ? String(viewerId) : null;
+  return (Array.isArray(list) ? list : [])
+    .map((p) => {
+      if (isApprovedPhotoEntry(p)) return toPhotoTileAbs(req, p, viewerId);
+      if (me && p && typeof p === "object" && !p.hiddenAt && String(p.status) === "pending" && p.by && String(p.by) === me) {
+        const tile = toPhotoTileAbs(req, p, viewerId);
+        return tile ? { ...tile, status: "pending", inReview: true } : null;
+      }
+      return null;
+    })
+    .filter(Boolean);
 }
 
 /* -------------------------------------------------------------
@@ -3766,7 +3788,7 @@ router.get("/:id", optionalUserId, async (req, res) => {
       ...ageInfo(obj), // minAge (sin el campo = 18)
       ...eventAvailability(obj), // soldOut + spotsLeft (sin consultas extra)
       ...publicGuestListField(obj), // lista de promotores: solo la parte pública
-      photos: approvedOnly(obj.photos).map((p) => toPhotoTileAbs(req, p, req.user?.id || null)).filter(Boolean),
+      photos: momentsTiles(req, obj.photos), // aprobadas + las mías en revisión
       createdBy: obj.createdBy
         ? {
             ...sanitizePublicUser(obj.createdBy), // username público, sin teléfono
@@ -3820,9 +3842,7 @@ async function getPhotosHandler(req, res) {
     const event = await Event.findById(id).lean();
     if (!event) return res.status(404).json({ error: "event_not_found", message: "Evento no encontrado" });
 
-    const photos = approvedOnly(event.photos)
-      .map((p) => toPhotoTileAbs(req, p, req.user?.id || null))
-      .filter(Boolean);
+    const photos = momentsTiles(req, event.photos); // aprobadas + las mías en revisión
 
     return res.json({ photos });
   } catch (e) {
@@ -4141,6 +4161,8 @@ router.get("/:id/photos/moderation", anyAuth, ensureUserId, async (req, res) => 
       validatedForMissionTitle: p.validatedForMissionTitle || null,
       validatedForLevelNumber: p.validatedForLevelNumber ?? null,
       validationResult: p.validationResult || null,
+      // Rechazada y ya borrada: sin imagen (el archivo no existe)
+      fileDeleted: !!p.fileDeletedAt,
     }));
 
     return res.json({ eventId: id, status, photos: out, count: out.length });
@@ -4248,6 +4270,13 @@ router.post("/:id/photos/:photoId/approve", anyAuth, ensureUserId, async (req, r
         message: "Esta foto fue bloqueada por contenido no permitido y no se puede aprobar.",
       });
     }
+    // Rechazada y con el archivo ya borrado (utils/rejectedPhotos): no hay foto que aprobar.
+    if (event.photos[idx].fileDeletedAt) {
+      return res.status(409).json({
+        error: "photo_file_deleted",
+        message: "Esta foto se rechazó y ya se ha borrado: no se puede aprobar.",
+      });
+    }
 
     const note = (req.body?.reviewNote || "").toString();
     const validationMeta = extractPhotoValidationMeta(req.body || {});
@@ -4343,6 +4372,14 @@ router.post("/:id/photos/:photoId/reject", anyAuth, ensureUserId, async (req, re
     // estaba ya rechazada): motivo = la nota del club, si la ha puesto.
     if (!wasRejected) {
       await notifyMissionPhoto({ type: "photo_rejected", event, photo: event.photos[idx], reason: note });
+    }
+
+    // Rechazo del club = borrada del todo en el acto: sin archivo, fuera de los
+    // momentos y sin imagen; quedan el estado, el motivo (reviewNote) y la fecha.
+    const purge = await purgeRejectedPhoto(event._id, event.photos[idx].photoId);
+    if (purge.purged) {
+      event.photos[idx].url = "";
+      event.photos[idx].fileDeletedAt = new Date();
     }
 
     return res.json({
@@ -4594,9 +4631,7 @@ async function postPhotosHandler(req, res) {
       validationResult: m.validationResult || null,
     }));
 
-    const allPhotos = approvedOnly(event.photos)
-      .map((p) => toPhotoTileAbs(req, p, req.user?.id || null))
-      .filter(Boolean);
+    const allPhotos = momentsTiles(req, event.photos); // aprobadas + las mías en revisión (las recién subidas)
 
     // Revisión con IA en SEGUNDO PLANO: el usuario no espera a la IA en la puerta.
     for (const job of reviewJobs) {

@@ -9,7 +9,11 @@ const mongoose = require("mongoose");
 const eventPhotoSchema = new mongoose.Schema(
   {
     photoId: { type: String, default: "" },
-    url: { type: String, required: true },
+    // Obligatoria salvo en una foto RECHAZADA cuyo archivo ya se borró
+    // (fileDeletedAt): esa queda sin imagen (url ''), solo con estado, motivo y fecha.
+    url: { type: String, required: function () { return !this.fileDeletedAt; } },
+    // Cuándo se borró el archivo de una foto rechazada (utils/rejectedPhotos). null = archivo guardado.
+    fileDeletedAt: { type: Date, default: null },
 
     // who uploaded
     by: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
