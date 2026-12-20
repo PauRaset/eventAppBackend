@@ -11,8 +11,10 @@
 // a alguno o darle otro cupo); los demás activos van con el cupo por defecto.
 //
 // Lado del usuario de la app (lógica en utils/guestList.js):
+//   GET    /api/events/:id/guest-list/public-info   (sesión opcional; sin promotores)
 //   GET    /api/events/:id/guest-list/validate?code=XXX
-//   POST   /api/events/:id/guest-list   { code }   (solo lista gratis; la de pago,
+//   POST   /api/events/:id/guest-list   { code? }  (solo lista gratis; sin code = lista
+//          general, sin promotor; la de pago,
 //          POST /api/payments/checkout { eventId, listPromoterCode })
 //   DELETE /api/events/:id/guest-list
 // Misma autenticación que /reserve (anyAuth + ensureUserId de eventRoutes, y
@@ -31,7 +33,7 @@ const requireOnboarding = require('../middlewares/requireOnboarding');
 const requireEventAge = require('../middlewares/requireEventAge');
 const { sessionUser } = requireOnboarding;
 const eventRoutes = require('./eventRoutes');
-const { validateCode, joinGuestList, leaveGuestList, MIN_LIST_PRICE_CENTS } = require('../utils/guestList');
+const { validateCode, joinGuestList, leaveGuestList, publicListInfo, MIN_LIST_PRICE_CENTS } = require('../utils/guestList');
 
 const router = express.Router();
 
@@ -352,6 +354,25 @@ const ipLimiter = rateLimit({
 
 const userAuth = [eventRoutes.anyAuth, eventRoutes.ensureUserId];
 const send = (res, r) => res.status(r.status).json(r.body);
+
+// Pública (como el detalle del evento): sin auth; límite por IP propio (no
+// gasta el de apuntarse, que comparte la wifi de un local)
+const publicInfoLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: Number(process.env.GUEST_LIST_PUBLIC_RATE_LIMIT_IP) || 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `guestlist:info:ip:${rateLimit.ipKeyGenerator ? rateLimit.ipKeyGenerator(req.ip) : req.ip}`,
+  handler: rateLimited,
+});
+router.get('/:id/guest-list/public-info', publicInfoLimiter, async (req, res) => {
+  try {
+    return send(res, await publicListInfo({ eventId: req.params.id }));
+  } catch (err) {
+    console.error('[GET guest-list/public-info] error:', err?.message || err);
+    return fail(res, 500, 'server_error', 'Error obteniendo la lista');
+  }
+});
 
 router.get('/:id/guest-list/validate', ...userAuth, requireOnboarding, requireEventAge(), userLimiter, ipLimiter, async (req, res) => {
   try {
