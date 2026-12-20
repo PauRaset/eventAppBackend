@@ -231,6 +231,25 @@ async function validateConfig(body, event) {
         return { status: 400, error: 'promoter_not_in_club', message: 'Algún promotor no pertenece al club de este evento' };
       }
     }
+    // El GET solo enseña los promotores ACTIVOS, así que el portal solo puede
+    // mandar sus excepciones. Las de los demás (inactivos o de otros) que ya
+    // estaban guardadas se conservan: antes se perdían al guardar, y al
+    // reactivar al promotor volvía con el cupo por defecto y habilitado.
+    const saved = Array.isArray(event.guestList?.promoters) ? event.guestList.promoters : [];
+    if (saved.length) {
+      const active = await Promoter.find({ clubUserId: event.createdBy, active: true }).select('_id').lean();
+      const activeIds = new Set(active.map((p) => String(p._id)));
+      for (const p of saved) {
+        const id = String(p.promoterId || '');
+        if (!HEX24.test(id) || seen.has(id) || activeIds.has(id)) continue;
+        seen.add(id);
+        out.push({
+          promoterId: id,
+          enabled: p.enabled !== false,
+          capacity: p.capacity === null || p.capacity === undefined ? null : Number(p.capacity),
+        });
+      }
+    }
     set.promoters = out;
   }
 
