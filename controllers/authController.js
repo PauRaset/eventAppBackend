@@ -109,6 +109,9 @@ exports.firebaseLogin = async (req, res) => {
       return res.status(503).json({ error: "service_unavailable", message: "No se pudo resolver el usuario. Inténtalo de nuevo" });
     }
 
+    // Idioma de la app (Accept-Language), solo si cambia; nunca falla el login
+    await require("../utils/userLanguage").rememberLanguageFromRequest(req, user._id);
+
     const token = jwt.sign(
       { id: user._id, role: user.role },
       process.env.JWT_SECRET,

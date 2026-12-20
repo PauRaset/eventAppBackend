@@ -13,6 +13,7 @@ const { accessInfo } = require("../utils/accessType");
 const { ageInfo } = require("../utils/eventAge"); // minAge del evento (M1)
 const { eventAvailability } = require("../utils/stock");
 const { resolveViewer, privacyUpdateFromBody, canSee, visibilityOf, isAcceptedFollower, isBlocked } = require("../utils/privacy");
+const { normalizeLanguage, languageOf, rememberLanguageFromRequest } = require("../utils/userLanguage");
 const { cleanBio } = require("../utils/bio"); // bio: máx. 150, sin HTML
 const { followState } = require("../utils/followState"); // isFollowing/requestPending/followsMe del perfil
 const { acceptAllPendingFollowRequests } = require("../controllers/socialController");
@@ -403,6 +404,7 @@ function onboardingUserView(u) {
  */
 router.post("/me/onboarding", anyAuth, ensureUserId, onboardingLimiter, async (req, res) => {
   try {
+    await rememberLanguageFromRequest(req, req.user.id); // Accept-Language, solo si cambia
     const me = await User.findById(req.user.id).lean();
     if (!me) return res.status(404).json({ message: "Usuario no encontrado" });
     if (me.role === "club") {
@@ -514,6 +516,7 @@ router.post("/me/onboarding", anyAuth, ensureUserId, onboardingLimiter, async (r
 ------------------------------------------------------------- */
 router.get("/me", anyAuth, ensureUserId, async (req, res) => {
   try {
+    await rememberLanguageFromRequest(req, req.user.id); // Accept-Language, solo si cambia
     const u = await User.findById(req.user.id).lean();
     if (!u) return res.status(404).json({ message: "Usuario no encontrado" });
 
@@ -542,6 +545,7 @@ router.get("/me", anyAuth, ensureUserId, async (req, res) => {
       // Alta: needsOnboarding, missingOnboarding, underage, birthDate ("YYYY-MM-DD"),
       // termsAcceptedAt, termsVersion, onboardingCompletedAt (solo para el propio usuario)
       ...onboardingFields(u),
+      language: languageOf(u), // campo nuevo: es | ca | en | fr (sin valor = es)
     });
   } catch (err) {
     console.error("[GET /api/users/me] error:", err);
@@ -601,6 +605,19 @@ function sanitizeProfileUpdate(body = {}) {
     if (bio.error) return { error: { status: 400, body: bio.error } };
     set.bio = bio.value;
   }
+  // Idioma de la app: es | ca | en | fr (también 'ca-ES'…); otro -> 400
+  if (typeof body.language !== "undefined") {
+    const lang = normalizeLanguage(body.language);
+    if (!lang) {
+      return {
+        error: {
+          status: 400,
+          body: { error: "invalid_language", message: "Idioma no válido. Usa es, ca, en o fr." },
+        },
+      };
+    }
+    set.language = lang;
+  }
   const privacy = privacyUpdateFromBody(body);
   if (privacy.error) return { error: privacy.error };
   return { set: { ...set, ...privacy.set } };
@@ -612,6 +629,8 @@ async function updateMeHandler(req, res) {
     const parsed = sanitizeProfileUpdate(req.body || {});
     if (parsed.error) return res.status(parsed.error.status).json(parsed.error.body);
     const update = parsed.set;
+    // Sin language en el cuerpo: el de Accept-Language (solo si cambia)
+    if (typeof update.language === "undefined") await rememberLanguageFromRequest(req, req.user.id);
 
     // Username: solo si cambia. Espectadores: formato del alta (se guarda en
     // minúsculas). Todos: único sin distinguir mayúsculas (409 username_taken).
@@ -655,6 +674,7 @@ async function updateMeHandler(req, res) {
       momentsVisibility: user.momentsVisibility || user.privacySettings?.momentsVisibility || "followers",
       locationVisibility: user.locationVisibility || user.privacySettings?.locationVisibility || "private",
       profilePictureUrl: absUrlFromUpload(req, user.profilePicture || user.avatar || null),
+      language: languageOf(user), // campo nuevo: es | ca | en | fr (sin valor = es)
     });
   } catch (err) {
     console.error(`[${req.method} /api/users/me] error:`, err);

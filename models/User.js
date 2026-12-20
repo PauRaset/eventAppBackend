@@ -129,6 +129,9 @@ const userSchema = new mongoose.Schema(
       unique: true,
       sparse: true,
     },
+    // Idioma de la app (emails y push): 'es' | 'ca' | 'en' | 'fr'. Sin valor = 'es'
+    // (utils/userLanguage). Sin default: los usuarios existentes no cambian.
+    language: { type: String, enum: ['es', 'ca', 'en', 'fr'] },
     phoneNumber: {
       type: String,
       index: true,
