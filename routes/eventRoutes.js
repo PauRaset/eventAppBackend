@@ -4655,7 +4655,9 @@ router.post("/:id/reserve", anyAuth, ensureUserId, requireOnboarding, requireEve
 
     const now = Date.now();
     if (event.salesStart && now < new Date(event.salesStart).getTime()) {
-      return res.status(400).json({ error: "sales_not_started", message: "Las reservas todavía no han empezado" });
+      // salesStart (ISO): para que la app lo diga en su idioma (como /api/payments/checkout)
+      const salesStartIso = Number.isNaN(new Date(event.salesStart).getTime()) ? null : new Date(event.salesStart).toISOString();
+      return res.status(400).json({ error: "sales_not_started", message: "Las reservas todavía no han empezado", salesStart: salesStartIso });
     }
     if (event.salesEnd && now > new Date(event.salesEnd).getTime()) {
       return res.status(400).json({ error: "sales_ended", message: "Las reservas ya han terminado" });

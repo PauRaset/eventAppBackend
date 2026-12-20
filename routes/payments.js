@@ -159,6 +159,13 @@ function hasActiveTiers(event) {
   return (event.ticketTiers || []).some((t) => t.active !== false);
 }
 
+/** Fecha en ISO (para que la app la formatee en su idioma) o null si no es válida. */
+function isoOrNull(d) {
+  if (!d) return null;
+  const x = new Date(d);
+  return Number.isNaN(x.getTime()) ? null : x.toISOString();
+}
+
 /** Motivo por el que un tier concreto no se puede comprar ahora. */
 function tierUnavailableReason(tier, now = new Date()) {
   if (!tier) return 'tier_not_found';
@@ -214,10 +221,13 @@ function resolveTierForSale(event, requestedTierId, { fallbackToCheapest = false
     if (requested && purchasable.some((t) => t.tierId === requested.tierId)) {
       tier = requested;
     } else if (!fallbackToCheapest) {
+      const reason = tierUnavailableReason(requested);
       return {
         error: 'tier_unavailable',
-        reason: tierUnavailableReason(requested),
+        reason,
         nextTier: nextTierOf(event, requested),
+        // Tanda que aún no está a la venta: cuándo empieza (ISO) para que la app lo traduzca
+        ...(reason === 'not_on_sale_yet' && isoOrNull(requested.salesStart) ? { salesStart: isoOrNull(requested.salesStart) } : {}),
       };
     }
   }
@@ -529,7 +539,14 @@ function directPurchaseState(event) {
     };
   }
   if (event.salesStart && now < new Date(event.salesStart)) {
-    return { options: [], blocked: `La venta empieza el ${formatEventDate(event.salesStart)}`, maxQty: 0 };
+    return {
+      options: [],
+      blocked: `La venta empieza el ${formatEventDate(event.salesStart)}`,
+      // Código y fecha en ISO: la página lo escribe en el idioma del navegador
+      blockedCode: 'sales_not_started',
+      salesStart: isoOrNull(event.salesStart),
+      maxQty: 0,
+    };
   }
   if (event.salesEnd && now > new Date(event.salesEnd)) {
     return { options: [], blocked: 'La venta ha finalizado', maxQty: 0 };
@@ -1635,7 +1652,8 @@ router.post('/checkout', anyAuthMw, resolveAppUser, requireOnboarding, checkoutL
       return res.status(400).json({ error: 'not_published', message: 'Evento no publicado' });
     }
     if (event.salesStart && now < new Date(event.salesStart)) {
-      return res.status(400).json({ error: 'sales_not_started', message: 'La venta todavía no ha empezado' });
+      // salesStart (ISO): para que la app diga «La venta empieza el …» en su idioma
+      return res.status(400).json({ error: 'sales_not_started', message: 'La venta todavía no ha empezado', salesStart: isoOrNull(event.salesStart) });
     }
     if (event.salesEnd && now > new Date(event.salesEnd)) {
       return res.status(400).json({ error: 'sales_ended', message: 'La venta ya ha finalizado' });
