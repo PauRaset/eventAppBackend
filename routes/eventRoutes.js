@@ -4028,6 +4028,78 @@ router.get("/:id/photos/moderation", anyAuth, ensureUserId, async (req, res) => 
   }
 });
 
+/* -------------------------------------------------------------------
+   GET /api/events/:id/photos/:photoId — veredicto de UNA foto para quien la subió
+   (la app lo consulta cada 2 s tras subir una foto de misión).
+   Solo quien la subió: cualquier otro (o foto inexistente) -> 404.
+   aiStatus es la DECISIÓN FINAL que ve el usuario, no la opinión cruda de la IA:
+     'approved' / 'rejected'  = photos.status ya decidido (por la IA o por el club)
+     'needs_review'           = la IA ya la miró y sigue pendiente del club
+                                (p. ej. la IA la ve bien pero sin confianza para aprobarla)
+     'pending'                = aún sin revisar
+   aiReasonUser (idioma del usuario) y aiReason (español) solo si coinciden con la
+   decisión (si el club decidió lo contrario que la IA, van vacíos).
+   missionProgress { current, target, completed } de su misión, o null.
+------------------------------------------------------------------- */
+router.get("/:id/photos/:photoId", anyAuth, ensureUserId, async (req, res) => {
+  try {
+    const { id, photoId } = req.params;
+    const notFound = () => res.status(404).json({ error: "photo_not_found", message: "Foto no encontrada" });
+    if (!mongoose.isValidObjectId(id) || !photoId) return notFound();
+
+    const event = await Event.findOne(
+      { _id: id, "photos.photoId": photoId },
+      { createdBy: 1, "photos.$": 1 }
+    ).lean();
+    const p = event?.photos?.[0];
+    if (!p || !p.by || String(p.by) !== String(req.user.id)) return notFound();
+
+    const status = String(p.status || "approved");
+    const rawAi = String(p.aiStatus || "not_run");
+    let aiStatus;
+    if (status === "approved" || status === "rejected") aiStatus = status;
+    else aiStatus = rawAi === "not_run" ? "pending" : "needs_review";
+    const reasonsMatch = rawAi === aiStatus || (aiStatus === "needs_review" && rawAi !== "not_run");
+
+    // Progreso de su misión (mismo club que al aprobar: event.createdBy)
+    let missionProgress = null;
+    const missionKey = p.validatedForMissionId || p.missionId || null;
+    const clubId = event.createdBy ? String(event.createdBy) : null;
+    if (missionKey && clubId && mongoose.isValidObjectId(clubId)) {
+      const levelNumber = p.validatedForLevelNumber ?? p.levelNumber ?? null;
+      const prog = await UserClubPromotionProgress.findOne({ user: req.user.id, club: clubId }).select("levels").lean();
+      let mission = null;
+      for (const lvl of prog?.levels || []) {
+        if (levelNumber != null && Number(lvl.levelNumber) !== Number(levelNumber)) continue;
+        mission = (lvl.missions || []).find((m) => m && m.missionKey === missionKey) || null;
+        if (mission) break;
+      }
+      if (mission) {
+        const target = Number(mission.target || 1);
+        const current = Math.min(Number(mission.current || 0), target);
+        missionProgress = { current, target, completed: current >= target };
+      }
+    }
+
+    return res.json({
+      eventId: String(event._id),
+      photoId,
+      status,
+      aiStatus,
+      aiReasonUser: reasonsMatch ? p.aiReasonUser || "" : "",
+      aiReason: reasonsMatch ? p.aiReason || "" : "",
+      reviewSource: p.reviewSource || null,
+      missionId: missionKey,
+      missionTitle: p.validatedForMissionTitle || p.missionTitle || null,
+      levelNumber: p.validatedForLevelNumber ?? p.levelNumber ?? null,
+      missionProgress,
+    });
+  } catch (e) {
+    console.error("[GET /events/:id/photos/:photoId] error:", e);
+    return res.status(500).json({ error: "server_error", message: "Error obteniendo la foto" });
+  }
+});
+
 // Aprobar foto (cuenta para subir de nivel)
 router.post("/:id/photos/:photoId/approve", anyAuth, ensureUserId, async (req, res) => {
   try {
