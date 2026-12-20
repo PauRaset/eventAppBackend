@@ -32,7 +32,7 @@ const Order = require('../models/Order');
 const Ticket = require('../models/Ticket');
 const Notification = require('../models/Notification');
 const DeletedAccount = require('../models/DeletedAccount');
-const { uidHash, buyerRef } = require('./accountHash');
+const { uidHash, userIdHash, buyerRef } = require('./accountHash');
 const { localUploadPath, unlinkPhotoFiles } = require('./photoQuarantine');
 
 const optionalModel = (name) => {
@@ -97,10 +97,14 @@ async function upcomingTickets(user) {
 
 /* ---------------- Pasos ---------------- */
 
-async function stepMarker(uid) {
+async function stepMarker(uid, user) {
   await DeletedAccount.updateOne(
     { uidHash: uidHash(uid) },
-    { $setOnInsert: { uidHash: uidHash(uid), startedAt: new Date(), deletedAt: null } },
+    {
+      $setOnInsert: { uidHash: uidHash(uid), startedAt: new Date(), deletedAt: null },
+      // Huella del _id: los JWT propios de la cuenta también responden account_deleted
+      ...(user && user._id ? { $set: { userIdHash: userIdHash(user._id) } } : {}),
+    },
     { upsert: true }
   );
 }
@@ -277,7 +281,7 @@ async function deleteAccount({ user, uid }) {
   };
 
   if (user) {
-    await run('marker', () => stepMarker(uid));
+    await run('marker', () => stepMarker(uid, user));
     await run('guest_lists', () => stepGuestLists(user));
     await run('social', () => stepSocial(user));
     await run('events_photos', () => stepEvents(user));

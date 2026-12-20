@@ -3,6 +3,8 @@
 // de cuenta sin datos personales:
 //   uidHash(uid)       -> DeletedAccount.uidHash (el uid de Firebase ya no puede
 //                         recrear la cuenta)
+//   userIdHash(userId) -> DeletedAccount.userIdHash (un JWT propio de la cuenta
+//                         borrada, que solo lleva el _id, se reconoce)
 //   buyerRef(userId)   -> Order/Ticket.buyerRef (contabilidad: las compras de la
 //                         misma persona siguen agrupadas, sin saber quién era)
 // Secreto: ACCOUNT_HASH_SECRET o, si no existe, uno derivado de JWT_SECRET.
@@ -28,6 +30,7 @@ function secret() {
 const hmac = (s) => crypto.createHmac('sha256', secret()).update(s).digest('hex');
 
 const uidHash = (uid) => hmac(`uid:${String(uid || '')}`);
+const userIdHash = (userId) => hmac(`user:${String(userId || '')}`);
 const buyerRef = (userId) => `anon_${hmac(`buyer:${String(userId || '')}`).slice(0, 24)}`;
 
-module.exports = { uidHash, buyerRef };
+module.exports = { uidHash, userIdHash, buyerRef };

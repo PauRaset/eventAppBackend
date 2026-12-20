@@ -178,7 +178,7 @@ async function ensureUserId(req, res, next) {
     } catch (err) {
       // Cuenta eliminada (o eliminándose): ese uid ya no tiene cuenta
       if (err && err.code === "ACCOUNT_DELETED") {
-        return res.status(401).json({ error: "account_deleted", message: "Esta cuenta se ha eliminado" });
+        return res.status(401).json({ error: "account_deleted", reason: "account_deleted", message: "Esta cuenta se ha eliminado" });
       }
       // El token ya es válido: un fallo aquí es del servidor (503, no 401)
       console.error("[ensureUserId] error:", err);

@@ -197,6 +197,9 @@ app.use((err, _req, res, next) => {
 const doorAuthUtils = require("./utils/doorAuth");
 const { resolveClubSession } = require("./utils/clubSession"); // check-in con la sesión del panel
 app.use(doorAuthUtils.doorTokenGuard);
+// Cuenta eliminada: cualquier ruta con su token -> 401 { reason: "account_deleted" }
+// (middlewares/deletedAccountGuard; POST /api/users/me/delete queda fuera para reanudar)
+app.use(require("./middlewares/deletedAccountGuard"));
 
 // ===== Seguridad producción =====
 app.use(
