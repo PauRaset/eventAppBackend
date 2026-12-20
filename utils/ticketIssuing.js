@@ -196,6 +196,7 @@ async function sendOrderTicketsEmail({
       ? new Date(freshEvt.startAt).toLocaleString('es-ES', {
           dateStyle: 'medium',
           timeStyle: 'short',
+          timeZone: 'Europe/Madrid', // hora del local, no la del servidor
         })
       : '';
 
