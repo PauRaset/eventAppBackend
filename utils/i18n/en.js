@@ -60,4 +60,17 @@ module.exports = {
   'stripe.description_fallback': "Ticket for a NightVibe event",
   'stripe.fee_line': "Booking fee · NightVibe",
   'stripe.list_label': "Guest list · {code}",
+
+  // Páginas web (idioma del navegador): agotadas (routes/payments.js) y compartir (routes/share.js).
+  'page.sold_out.title': "Sold out",
+  'page.sold_out.next': "Tickets still available at {price}",
+  'page.share.title': "Opening NightVibe…",
+  'page.share.body': "If you don't have the app installed, we'll send you to the store to download it. If you already have it, you can also try opening it manually.",
+  'page.share.download': "Download the app",
+  'page.share.try_open': "Try to open the app",
+  'page.share.open_app_store': "Open App Store",
+  'page.share.open_google_play': "Open Google Play",
+  'page.share.open_store': "Open store",
+  'page.share.download_app_store': "Download on the App Store",
+  'page.share.download_google_play': "Get it on Google Play",
 };

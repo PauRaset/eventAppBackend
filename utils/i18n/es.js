@@ -60,4 +60,17 @@ module.exports = {
   'stripe.description_fallback': "Entrada para evento NightVibe",
   'stripe.fee_line': "Gastos de gestión · NightVibe",
   'stripe.list_label': "Lista · {code}",
+
+  // Páginas web (idioma del navegador): agotadas (routes/payments.js) y compartir (routes/share.js).
+  'page.sold_out.title': "Entradas agotadas",
+  'page.sold_out.next': "Quedan entradas a {price}",
+  'page.share.title': "Abriendo NightVibe…",
+  'page.share.body': "Si no tienes la app instalada, te enviaremos a la tienda para descargarla. Si ya la tienes, también puedes intentar abrirla manualmente.",
+  'page.share.download': "Descargar la app",
+  'page.share.try_open': "Intentar abrir la app",
+  'page.share.open_app_store': "Abrir App Store",
+  'page.share.open_google_play': "Abrir Google Play",
+  'page.share.open_store': "Abrir tienda",
+  'page.share.download_app_store': "Descargar en App Store",
+  'page.share.download_google_play': "Descargar en Google Play",
 };

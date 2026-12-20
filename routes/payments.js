@@ -18,6 +18,12 @@ const { tierMinAge, findTier } = require('../utils/eventAge');
 const { onboardingMode } = require('../utils/onboarding');
 const { orderLanguage } = require('../utils/userLanguage'); // idioma de la orden (email de entradas)
 const { t: tr, INTL_LOCALE } = require('../utils/i18n');
+const { parseAcceptLanguage } = require('../utils/userLanguage');
+
+/** Idioma de una página web: el primero admitido de Accept-Language; si no, 'es'. */
+function normalizePageLang(acceptLanguage) {
+  return parseAcceptLanguage(acceptLanguage) || 'es';
+}
 
 // Stripe Checkout en el idioma de la orden. Stripe no tiene catalán: ca -> es.
 // Sin idioma (o desconocido): 'es', como siempre.
@@ -339,9 +345,9 @@ function escapeHtml(s) {
     .replace(/'/g, '&#39;');
 }
 
-function formatEUR(n) {
+function formatEUR(n, lang) {
   try {
-    return new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR' }).format(n);
+    return new Intl.NumberFormat(INTL_LOCALE[lang] || 'es-ES', { style: 'currency', currency: 'EUR' }).format(n);
   } catch (_) {
     return `${Number(n).toFixed(2).replace('.', ',')} €`;
   }
@@ -363,6 +369,9 @@ function laterPurchasableTier(event, tier) {
 }
 
 function sendSoldOutPage(res, { event, nextTier, query }) {
+  // Idioma del navegador (Accept-Language; Express deja la petición en res.req).
+  // Sin uno admitido: español, la página de siempre.
+  const lang = normalizePageLang(res.req && res.req.headers && res.req.headers['accept-language']);
   let linkHtml = '';
   if (nextTier) {
     // Conservamos qty y la atribución (ref/ch) del enlace original.
@@ -372,18 +381,19 @@ function sendSoldOutPage(res, { event, nextTier, query }) {
       if (typeof query[k] === 'string' && query[k]) params.set(k, query[k]);
     });
     const href = `/api/payments/direct/${encodeURIComponent(String(event._id))}?${params.toString()}`;
-    linkHtml = `<a href="${escapeHtml(href)}" style="display:inline-block;margin-top:24px;padding:14px 22px;border-radius:12px;background:#a855f7;color:#fff;text-decoration:none;font-weight:600">Quedan entradas a ${escapeHtml(formatEUR(nextTier.priceEUR))}</a>`;
+    linkHtml = `<a href="${escapeHtml(href)}" style="display:inline-block;margin-top:24px;padding:14px 22px;border-radius:12px;background:#a855f7;color:#fff;text-decoration:none;font-weight:600">${escapeHtml(tr(lang, 'page.sold_out.next', { price: formatEUR(nextTier.priceEUR, lang) }))}</a>`;
   }
 
   const title = event && event.title
     ? `<p style="margin:8px 0 0;color:#a1a1aa">${escapeHtml(event.title)}</p>`
     : '';
+  const soldOut = escapeHtml(tr(lang, 'page.sold_out.title'));
   const html = `<!doctype html>
-<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Entradas agotadas · NightVibe</title></head>
+<html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${soldOut} · NightVibe</title></head>
 <body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b0b10;color:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;text-align:center;padding:24px;box-sizing:border-box">
 <main style="max-width:420px">
-<h1 style="margin:0;font-size:28px">Entradas agotadas</h1>
+<h1 style="margin:0;font-size:28px">${soldOut}</h1>
 ${title}
 ${linkHtml}
 </main></body></html>`;
@@ -1949,3 +1959,5 @@ router.post('/checkout', anyAuthMw, resolveAppUser, requireOnboarding, checkoutL
 });
 
 module.exports = router;
+// Página de agotadas (para tests: el enlace a otra tanda solo sale en una carrera de compras)
+module.exports.sendSoldOutPage = sendSoldOutPage;
