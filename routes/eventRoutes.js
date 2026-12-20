@@ -399,6 +399,87 @@ async function createNewEventPhotoNotifications({ req, event, photo }) {
   }
 }
 
+/** Nombre del club de un evento (Club por event.club; si no, nombre público del creador). null si no hay. */
+async function clubNameForEvent(event) {
+  try {
+    let clubRef = event?.club;
+    let createdBy = event?.createdBy;
+    if (event?._id && (clubRef === undefined || createdBy === undefined)) {
+      const e = await Event.findById(event._id).select("club createdBy").lean();
+      clubRef = e?.club;
+      createdBy = e?.createdBy;
+    }
+    if (clubRef) {
+      const c = await Club.findById(clubRef).select("name").lean();
+      if (c?.name) return String(c.name);
+    }
+    if (createdBy) {
+      const u = await User.findById(createdBy._id || createdBy).select("entityName entName displayName username phoneNumber role").lean();
+      const name = u ? publicDisplayName(u) : "";
+      if (name) return name;
+    }
+  } catch (_) { /* sin nombre: "Tu club" en su idioma */ }
+  return null;
+}
+
+/**
+ * Notificación (bandeja + push) a quien subió una foto de MISIÓN, en su idioma:
+ *  - 'photo_rejected'      la foto no se ha aceptado (IA o club); reason = el
+ *                          motivo (sin motivo, el texto sin esa parte)
+ *  - 'promotion_completed' la foto aprobada ha completado su misión
+ * meta: eventId, missionId, clubId, photoId y levelNumber; photo_rejected abre el
+ * evento (routeTarget event:<id>), promotion_completed las promociones (como
+ * la de las solicitudes). Fotos sin misión: nada. Nunca lanza.
+ */
+async function notifyMissionPhoto({ type, event, photo, reason = "", missionTitle = null, levelNumber = null }) {
+  try {
+    const userId = photo?.by ? String(photo.by) : null;
+    const eventId = event?._id ? String(event._id) : null;
+    const missionId = photo?.validatedForMissionId || photo?.missionId || null;
+    if (!userId || !eventId || !missionId || !mongoose.isValidObjectId(userId)) return;
+
+    const clubId = event.createdBy ? String(event.createdBy._id || event.createdBy) : null;
+    const title = String(missionTitle || photo.validatedForMissionTitle || photo.missionTitle || "").trim();
+    const level = levelNumber ?? photo.validatedForLevelNumber ?? photo.levelNumber ?? null;
+    const photoId = photo.photoId ? String(photo.photoId) : null;
+    const cleanReason = String(reason || "").replace(/\s+/g, " ").trim().slice(0, 300);
+    const rejected = type === "photo_rejected";
+
+    const text = notificationText(
+      await languageForUser(userId),
+      type,
+      { missionTitle: title, clubName: await clubNameForEvent(event), ...(rejected ? { reason: cleanReason } : {}) },
+      { generic: !title, variant: rejected && !cleanReason ? "no_reason" : null }
+    );
+
+    const notification = await Notification.create({
+      user: userId,
+      type,
+      event: eventId,
+      photoId,
+      title: text.title,
+      body: text.body,
+      routeTarget: rejected ? `event:${eventId}` : "promotion:level_reward",
+      previewImage: null,
+      pushSent: false,
+      read: false,
+      readAt: null,
+      meta: {
+        ...text.meta,
+        eventId,
+        missionId,
+        missionKey: missionId,
+        clubId,
+        photoId,
+        levelNumber: level,
+      },
+    });
+    if (notification?._id) await sendPushNotificationToUser(userId, notification);
+  } catch (e) {
+    console.warn("[notifications] notifyMissionPhoto failed:", type, e?.message || e);
+  }
+}
+
 function rawPhotoValue(entry) {
   if (!entry) return "";
   if (typeof entry === "string") return entry;
@@ -1253,6 +1334,7 @@ async function syncPromotionAfterPhotoApproved({
   missionKey = null,
   missionTitle = null,
   levelNumber = null,
+  outcome = null, // opcional: se rellena con { missionCompleted, missionTitle, levelNumber }
 }) {
   // Devuelve true solo si de verdad avanzó una misión (y se guardó).
   try {
@@ -1277,10 +1359,18 @@ async function syncPromotionAfterPhotoApproved({
 
     let matchedMission = false;
 
+    let completedMission = null; // la misión que ESTA foto ha completado (antes no lo estaba)
     for (const lvl of levels) {
       const sameLevel = numericLevelNumber == null || Number(lvl.levelNumber) === numericLevelNumber;
+      const wasDone = new Set(
+        (lvl.missions || []).filter((m) => m && m.status === "completed").map((m) => String(m.missionKey || ""))
+      );
       if (sameLevel && updatePhotoMissionsForLevel(lvl, eventId, missionKey)) {
         matchedMission = true;
+        const m = (lvl.missions || []).find((x) => x && String(x.missionKey || "") === String(missionKey));
+        if (!completedMission && m && m.status === "completed" && !wasDone.has(String(missionKey))) {
+          completedMission = { missionTitle: m.title || "", levelNumber: Number(lvl.levelNumber) };
+        }
       }
       lvl.progress = computeLevelProgress(lvl);
     }
@@ -1316,6 +1406,7 @@ async function syncPromotionAfterPhotoApproved({
     progress.lastEventId = eventId || progress.lastEventId;
     progress.lastActivityAt = new Date();
     await progress.save();
+    if (outcome && completedMission) Object.assign(outcome, { missionCompleted: true, ...completedMission });
     await syncAccumulatedIfLevelChanged({ userId, clubId, previousLevel, progress });
     return matchedMission;
   } catch (e) {
@@ -1363,6 +1454,7 @@ async function applyPhotoApprovalEffects({ req, event, photo }) {
   );
   if ((claim.n ?? claim.matchedCount) !== 1) return; // ya contó antes
 
+  const outcome = {};
   const counted = await syncPromotionAfterPhotoApproved({
     userId: uploaderId,
     clubId,
@@ -1371,7 +1463,20 @@ async function applyPhotoApprovalEffects({ req, event, photo }) {
     missionKey,
     missionTitle: photo.validatedForMissionTitle || photo.missionTitle || null,
     levelNumber: photo.validatedForLevelNumber ?? photo.levelNumber ?? null,
+    outcome,
   });
+
+  // «Misión completada» a quien la subió, la apruebe la IA o el club, solo si
+  // ESTA foto ha completado la misión (con objetivo de 3 fotos, al llegar a 3/3).
+  if (counted && outcome.missionCompleted) {
+    await notifyMissionPhoto({
+      type: "promotion_completed",
+      event,
+      photo,
+      missionTitle: outcome.missionTitle,
+      levelNumber: outcome.levelNumber,
+    });
+  }
 
   if (!counted) {
     // No llegó a sumar (sin progreso, misión no encontrada o error): se quita la
@@ -1380,6 +1485,18 @@ async function applyPhotoApprovalEffects({ req, event, photo }) {
       { _id: event._id, "photos.photoId": photo.photoId },
       { $set: { "photos.$.missionCounted": false } }
     );
+  }
+}
+
+/** «Foto no aceptada» tras un rechazo de la IA: motivo = aiReasonUser (idioma del usuario). */
+async function notifyAiRejection(eventId, photoId) {
+  try {
+    const ev = await Event.findOne({ _id: eventId, "photos.photoId": photoId }, { createdBy: 1, club: 1, "photos.$": 1 }).lean();
+    const photo = ev?.photos?.[0];
+    if (!photo || photo.status !== "rejected") return;
+    await notifyMissionPhoto({ type: "photo_rejected", event: ev, photo, reason: photo.aiReasonUser || "" });
+  } catch (e) {
+    console.warn("[photoReview] notifyAiRejection failed:", e?.message || e);
   }
 }
 
@@ -1464,6 +1581,7 @@ async function runPhotoReview({ eventId, photoId, imagePath, isMissionPhoto, pho
         console.warn("[photoReview] no se pudo borrar el archivo bloqueado:", imagePath, e?.message || e);
       }
       console.warn("[photoReview] foto BLOQUEADA por moderación y archivo borrado", { eventId: String(eventId), photoId });
+      if (isMissionPhoto) await notifyAiRejection(eventId, photoId);
       return;
     }
 
@@ -1480,7 +1598,10 @@ async function runPhotoReview({ eventId, photoId, imagePath, isMissionPhoto, pho
           },
         }
       );
-      if ((r.n ?? r.matchedCount) === 1) return;
+      if ((r.n ?? r.matchedCount) === 1) {
+        if (isMissionPhoto) await notifyAiRejection(eventId, photoId);
+        return;
+      }
     }
 
     // Aprobación AUTOMÁTICA: solo fotos de MISIÓN, solo con confianza alta.
@@ -4199,6 +4320,7 @@ router.post("/:id/photos/:photoId/reject", anyAuth, ensureUserId, async (req, re
 
     const note = (req.body?.reviewNote || "").toString();
     const validationMeta = extractPhotoValidationMeta(req.body || {});
+    const wasRejected = String(event.photos[idx].status || "approved") === "rejected";
 
     event.photos[idx].status = "rejected";
     event.photos[idx].reviewedBy = req.user.id;
@@ -4216,6 +4338,12 @@ router.post("/:id/photos/:photoId/reject", anyAuth, ensureUserId, async (req, re
     }
 
     await event.save();
+
+    // «Foto no aceptada» a quien la subió (solo fotos de misión y solo si no
+    // estaba ya rechazada): motivo = la nota del club, si la ha puesto.
+    if (!wasRejected) {
+      await notifyMissionPhoto({ type: "photo_rejected", event, photo: event.photos[idx], reason: note });
+    }
 
     return res.json({
       ok: true,

@@ -47,6 +47,8 @@ async function languagesForUsers(userIds = []) {
 /**
  * { title, body, meta } de la notificación `key` en `lang`.
  * opts.generic: usa notif.<key>.body_generic (p. ej. misión sin título).
+ * opts.variant: añade _<variant> a la clave del cuerpo (p. ej. body_no_reason,
+ *               body_generic_no_reason).
  */
 function notificationText(lang, key, params = {}, opts = {}) {
   const language = languageOf({ language: lang });
@@ -54,7 +56,7 @@ function notificationText(lang, key, params = {}, opts = {}) {
   for (const [k, v] of Object.entries(params || {})) {
     data[k] = blank(v) && FALLBACKS[k] ? t(language, FALLBACKS[k]) : v;
   }
-  const bodyKey = opts.generic ? `notif.${key}.body_generic` : `notif.${key}.body`;
+  const bodyKey = `notif.${key}.body${opts.generic ? '_generic' : ''}${opts.variant ? `_${opts.variant}` : ''}`;
   return {
     title: t(language, `notif.${key}.title`, data),
     body: t(language, bodyKey, data),

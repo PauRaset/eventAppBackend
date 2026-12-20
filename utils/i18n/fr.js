@@ -25,6 +25,11 @@ module.exports = {
   'notif.promotion_level_up.body': "Tu as débloqué de nouvelles récompenses chez {clubName}.",
   'notif.promotion_reward_claimed.title': "Récompense utilisée",
   'notif.promotion_reward_claimed.body': "Tu as utilisé une récompense de {clubName}.",
+  'notif.photo_rejected.title': "Photo non acceptée",
+  'notif.photo_rejected.body': "Ta photo pour {missionTitle} chez {clubName} n'a pas été acceptée : {reason}",
+  'notif.photo_rejected.body_no_reason': "Ta photo pour {missionTitle} chez {clubName} n'a pas été acceptée.",
+  'notif.photo_rejected.body_generic': "Ta photo chez {clubName} n'a pas été acceptée : {reason}",
+  'notif.photo_rejected.body_generic_no_reason': "Ta photo chez {clubName} n'a pas été acceptée.",
 
   // Email de entradas (utils/sendTicketEmail) y PDF (utils/buildTicketPdf).
   'email.ticket.title_fallback': "Billet NightVibe",

@@ -15,6 +15,7 @@ const PREF_BY_TYPE = {
   promotion_level_up: 'promotions',
   promotion_reward_claimed: 'promotions',
   promotion_reward: 'promotions',
+  photo_rejected: 'promotions', // foto de misión no aceptada
 };
 const NOTIFICATION_PREF_KEYS = ['follows', 'photoReactions', 'newEventPhotos', 'promotions'];
 

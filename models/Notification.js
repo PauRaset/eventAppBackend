@@ -28,6 +28,7 @@ const notificationSchema = new mongoose.Schema(
         'promotion_reward',
         'ticket_confirmed',
         'ticket_assigned',
+        'photo_rejected', // foto de misión no aceptada (IA o club); la recibe quien la subió
       ],
       index: true,
     },
