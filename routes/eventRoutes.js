@@ -1792,13 +1792,16 @@ router.get("/mine", anyAuth, ensureUserId, async (req, res) => {
   try {
     const userId = req.user.id;
 
-    const docs = await Event.find({
-      $or: [
-        { createdBy: userId },
-        { clubId: userId },
-        { club: userId },
-      ],
-    })
+    // Criterio unión (utils/clubEvents, el de eventsCount): sus propios eventos
+    // (createdBy / clubId / club = su _id) y, si es cuenta de club, también los
+    // de su documento Club. Para el resto de usuarios, solo los propios.
+    const me = await User.findById(userId).select("_id role firebaseUid email").lean();
+    const { clubUnionEventsFilter } = require("../utils/clubEvents");
+    const mineFilter = (me && (await clubUnionEventsFilter({ user: me }))) || {
+      $or: [{ createdBy: userId }, { clubId: userId }, { club: userId }],
+    };
+
+    const docs = await Event.find(mineFilter)
       // Eventos del propio club (ruta autenticada): sí incluye el secreto del QR.
       // Sin "+qrToken" el backfill de abajo regeneraría el token en cada carga.
       .select("+qrToken")

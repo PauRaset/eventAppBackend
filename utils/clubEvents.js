@@ -84,21 +84,74 @@ async function clubUserPublishedEventsCount(user) {
  */
 async function clubUserPublishedEventsFilter(user) {
   if (!user || user.role !== 'club' || !user._id) return null;
-  const Club = require('../models/Club');
-  const uid = new mongoose.Types.ObjectId(String(user._id));
-  const or = [{ createdBy: uid }, { clubId: String(uid) }, { club: uid }];
+  const union = await clubUnionEventsFilter({ user });
+  return { isPublished: { $ne: false }, $or: union.$or };
+}
 
-  const keys = [String(uid), user.firebaseUid].filter(Boolean).map(String);
+/* ------------------------------------------------------------------
+   CRITERIO ÚNICO (unión) de «eventos de un club», el de eventsCount:
+     - los guardados con el _id del usuario club (createdBy / clubId / club),
+     - más los de su documento Club (clubEventsFilter: club/clubId = _id del
+       Club y, sin club ni clubId, createdBy = dueño o manager).
+   Se puede partir del usuario club (se busca su Club: el más antiguo cuyo
+   ownerUserId es su _id, uid o email) o del documento Club (se busca su dueño:
+   el User con rol club de ownerUserId, por _id, uid o email).
+   Lo usan eventsCount / perfil, GET /api/events/mine, /api/clubs/:id
+   (?eventId= de pedidos y estadísticas, fotos pendientes) y la comprobación de
+   evento de /api/referrals. NO lo usan (a propósito): el check-in (index.js),
+   Connect, promotionClubKeyForEvent ni los permisos de edición/borrado.
+------------------------------------------------------------------- */
+
+/** Documento Club cuyo DUEÑO es este usuario club (el más antiguo), o null. */
+async function ownedClubOf(user) {
+  if (!user || user.role !== 'club' || !user._id) return null;
+  const Club = require('../models/Club');
+  const keys = [String(user._id), user.firebaseUid].filter(Boolean).map(String);
   const clubOr = [{ ownerUserId: { $in: keys } }];
   const email = cleanEmail(user.email);
   if (email) clubOr.push({ ownerUserId: new RegExp(`^${escapeRe(email)}$`, 'i') });
-  const club = await Club.findOne({ $or: clubOr })
-    .sort({ createdAt: 1, _id: 1 })
-    .select('_id ownerUserId managers')
-    .lean();
-  if (club) or.push(...(await clubEventsFilter(club)).$or);
+  return Club.findOne({ $or: clubOr }).sort({ createdAt: 1, _id: 1 }).select('_id ownerUserId managers').lean();
+}
 
-  return { isPublished: { $ne: false }, $or: or };
+/** Usuario club dueño de un documento Club (ownerUserId: _id, uid o email), o null. */
+async function clubOwnerUserOf(club) {
+  const k = String((club && club.ownerUserId) || '').trim();
+  if (!k) return null;
+  const or = [];
+  if (HEX24.test(k)) or.push({ _id: k });
+  or.push({ firebaseUid: k });
+  if (k.includes('@')) or.push({ email: new RegExp(`^${escapeRe(k)}$`, 'i') });
+  return User.findOne({ $or: or, role: 'club' }).select('_id role firebaseUid email').lean();
+}
+
+/**
+ * Filtro { $or } de los eventos del club con el criterio unión.
+ *  { user }: usuario (lean con _id, role, firebaseUid, email). Si no es club,
+ *            solo sus propios ids (como siempre en /events/mine).
+ *  { club }: documento Club (lean con _id, ownerUserId, managers).
+ * -> { $or: [...] } | null si no hay nada con que buscar.
+ */
+async function clubUnionEventsFilter({ user = null, club = null } = {}) {
+  let u = user && user._id ? user : null;
+  let c = club && club._id ? club : null;
+  if (u && !c) c = await ownedClubOf(u);
+  if (c && !u) u = await clubOwnerUserOf(c);
+  const or = [];
+  if (u) {
+    const uid = new mongoose.Types.ObjectId(String(u._id));
+    or.push({ createdBy: uid }, { clubId: String(uid) }, { club: uid });
+  }
+  if (c) or.push(...(await clubEventsFilter(c)).$or);
+  return or.length ? { $or: or } : null;
+}
+
+/** ¿El evento (_id) es del club con el criterio unión? Una consulta. */
+async function eventInClubUnion(eventId, { user = null, club = null } = {}) {
+  if (!HEX24.test(String(eventId || ''))) return false;
+  const filter = await clubUnionEventsFilter({ user, club });
+  if (!filter) return false;
+  const Event = require('../models/Event');
+  return !!(await Event.exists({ $and: [{ _id: String(eventId) }, filter] }));
 }
 
 /**
@@ -211,4 +264,8 @@ module.exports = {
   clubUserPublishedEventsCount,
   clubUserPublishedEventsFilter,
   clubUsersPublishedEventsCounts,
+  clubUnionEventsFilter,
+  eventInClubUnion,
+  ownedClubOf,
+  clubOwnerUserOf,
 };

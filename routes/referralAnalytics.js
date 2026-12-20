@@ -379,18 +379,18 @@ router.get('/club/:clubId/event/:eventId', ...clubAccess, async (req, res) => {
   try {
     const { clubId, eventId } = req.params;
 
-    // Validar que el evento pertenece al club. En algunos documentos antiguos
-    // puede venir asociado por `clubId`, `club`, `owner`, `createdBy` o `userId`.
-    const ev = await Event.findById(eventId)
-      .select('clubId club owner createdBy userId')
-      .lean();
+    // ¿El evento es de este club? Criterio unión (utils/clubEvents): :clubId es
+    // el _id del documento Club o el del usuario club (como clubAccess).
+    if (!isValidObjectId(eventId)) return res.status(404).json({ ok: false, error: 'Event not found' });
+    const ev = await Event.findById(eventId).select('_id').lean();
     if (!ev) return res.status(404).json({ ok: false, error: 'Event not found' });
 
-    const eventClubId = String(
-      ev.clubId || ev.club || ev.owner || ev.createdBy || ev.userId || ''
-    );
-
-    if (eventClubId !== String(clubId || '')) {
+    const { eventInClubUnion } = require('../utils/clubEvents');
+    const Club = require('../models/Club');
+    const clubDoc = await Club.findById(clubId).select('_id ownerUserId managers').lean();
+    const owner = clubDoc ? null : await User.findById(clubId).select('_id role firebaseUid email').lean();
+    const belongs = await eventInClubUnion(eventId, clubDoc ? { club: clubDoc } : { user: owner });
+    if (!belongs) {
       return res.status(403).json({ ok: false, error: 'Event does not belong to club' });
     }
 

@@ -224,19 +224,19 @@ router.get('/', async (req, res) => {
 });
 
 /* ======================= Reporting ======================= */
-const { eventBelongsToClub } = require('../utils/clubEvents');
+const { eventInClubUnion, clubUnionEventsFilter } = require('../utils/clubEvents');
 
 /**
- * ?eventId= opcional: debe ser un ObjectId de un evento de ESTE club (mismo
- * criterio que el check-in). -> { eventId } | { eventId: null } | { error } (404)
+ * ?eventId= opcional: debe ser un ObjectId de un evento de ESTE club (criterio
+ * unión de utils/clubEvents: los del documento Club y los de su usuario club
+ * dueño). -> { eventId } | { eventId: null } | { error } (404)
  */
 async function eventIdFromQuery(req) {
   const raw = req.query.eventId;
   if (raw === undefined || raw === '') return { eventId: null };
   const eventId = String(raw);
   if (!HEX24.test(eventId) || !EventModel) return { error: true };
-  const ev = await EventModel.findById(eventId).select('_id club clubId createdBy').lean();
-  if (!ev || !(await eventBelongsToClub(ev, req.club))) return { error: true };
+  if (!(await eventInClubUnion(eventId, { club: req.club }))) return { error: true };
   return { eventId };
 }
 const EVENT_NOT_FOUND = { error: 'event_not_found', message: 'Evento no encontrado en este club' };
@@ -380,8 +380,7 @@ router.get('/:id/checkins/summary', requireClubOwnerOrManager, async (req, res) 
 router.get('/:id/photos/pending-count', requireClubOwnerOrManager, async (req, res) => {
   try {
     if (!EventModel) return res.json({ pending: 0, byEvent: [] });
-    const { clubEventsFilter } = require('../utils/clubEvents');
-    const filter = await clubEventsFilter(req.club);
+    const filter = await clubUnionEventsFilter({ club: req.club }); // criterio unión
     const isPending = { $and: [{ $eq: ['$$p.status', 'pending'] }, { $not: [{ $ifNull: ['$$p.hiddenAt', false] }] }] };
     const rows = await EventModel.aggregate([
       { $match: { $and: [filter, { 'photos.status': 'pending' }] } },
