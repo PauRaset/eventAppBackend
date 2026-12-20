@@ -169,14 +169,17 @@ router.get('/mine', authenticateToken, async (req, res) => {
     }
     const userId = req.user?.id?.toString() || null;
 
-    const ownerCandidates = [userId, email, firebaseUid].filter(Boolean);
-    const managerCandidates = [userId, email, firebaseUid].filter(Boolean);
-
-    for (const value of ownerCandidates) {
+    const ids = [userId, firebaseUid].filter(Boolean);
+    for (const value of ids) {
       criteria.push({ ownerUserId: value });
-    }
-    for (const value of managerCandidates) {
       criteria.push({ managers: value });
+    }
+    // El email del Club se guarda tal cual se escribió: comparación sin
+    // distinguir mayúsculas (regex anclada; mismos índices de siempre)
+    if (email) {
+      const rx = new RegExp(`^\\s*${email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'i');
+      criteria.push({ ownerUserId: rx });
+      criteria.push({ managers: rx });
     }
 
     if (!criteria.length) return res.json([]);
