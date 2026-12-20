@@ -13,6 +13,7 @@ sg.setApiKey(process.env.SENDGRID_API_KEY);
     });
     console.log("📧 Email enviado correctamente");
   } catch (err) {
-    console.error("❌ Error al enviar email:", err.response?.body || err.message);
+    const { redact } = require("./utils/logRedact"); // sin emails en la salida
+    console.error("❌ Error al enviar email:", redact(JSON.stringify(err.response?.body || err.message)));
   }
 })();

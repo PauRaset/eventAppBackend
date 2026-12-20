@@ -20,6 +20,16 @@ const {
 } = require('../utils/ticketIssuing');
 
 const router2 = express2.Router();
+
+// Metadata de Stripe para los logs, sin datos personales (las sesiones antiguas
+// de /create-checkout-session llevaban phone)
+function metaForLog(meta) {
+  const out = {};
+  for (const [k, v] of Object.entries(meta || {})) {
+    if (!/phone|email|mail|tel|name/i.test(k)) out[k] = v;
+  }
+  return out;
+}
 const stripe2 = new Stripe2(process.env.STRIPE_SECRET_KEY, {
   apiVersion: '2024-06-20',
 });
@@ -88,7 +98,7 @@ router2.post('/', express2.raw({ type: 'application/json' }), async (req, res) =
       // Tema/plantilla para Email + PDF (idealmente viene desde Checkout metadata)
       const ticketThemeFromMeta = typeof meta.ticketTheme === 'string' ? meta.ticketTheme.trim() : '';
 
-      console.log('[stripe webhook] metadata =', meta);
+      console.log('[stripe webhook] metadata =', metaForLog(meta));
 
       const sessionId = session.id;
       const eventId = meta.eventId || null;
@@ -130,10 +140,10 @@ router2.post('/', express2.raw({ type: 'application/json' }), async (req, res) =
           paymentIntentId: session.payment_intent || null,
           amountTotalCents: amountTotal,
           currency: session.currency || null,
-          email: stripeEmail,
+          // sin el email del pagador: queda en UnmatchedPayment (sessionId)
           livemode: session.livemode,
           stripeEventId: event.id,
-          metadata: meta,
+          metadata: metaForLog(meta),
         });
         try {
           await UnmatchedPayment.updateOne(

@@ -214,7 +214,8 @@ async function sendOrderTicketsEmail({
       ...(seatLabel ? { seatLabel } : {}),
     }));
 
-    console.log(`[${logTag}] sending ticket email to`, toEmail, 'qty=', list.length);
+    // Sin el email: la orden por su id
+    console.log(`[${logTag}] sending ticket email · order=`, String(order._id), 'qty=', list.length);
 
     await sendTicketEmailWithRetry(
       {
@@ -233,6 +234,7 @@ async function sendOrderTicketsEmail({
 
         ticketTheme,
         buyerName: '',
+        orderId: String(order._id), // solo para los logs de sendTicketEmail
       },
       { logTag, attempts }
     );
@@ -248,7 +250,8 @@ async function sendOrderTicketsEmail({
     }
     return { sent: true };
   } catch (e) {
-    console.error('Email ticket error:', e);
+    // Solo el mensaje y el código (el objeto de SendGrid puede traer el destinatario)
+    console.error(`[${logTag}] email de entradas sin enviar · order=`, String(order._id), '·', e?.code || e?.response?.statusCode || '', e?.message || e);
     try {
       order.emailError = String(e?.message || e).slice(0, 500);
       order.emailAttempts = (order.emailAttempts || 0) + 1;

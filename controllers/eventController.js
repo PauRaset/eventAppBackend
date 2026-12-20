@@ -15,8 +15,9 @@ const getAllEvents = async (req, res) => {
 // Crear un nuevo evento
 const createEvent = async (req, res) => {
   try {
-    console.log("📩 Datos recibidos en el backend:", req.body);
-    console.log("📷 Archivo recibido:", req.file);
+    // Solo los nombres de los campos y del archivo (nunca sus valores)
+    console.log("📩 Campos recibidos en el backend:", Object.keys(req.body || {}));
+    console.log("📷 Archivo recibido:", req.file ? { size: req.file.size, mimetype: req.file.mimetype } : null);
 
     let { age, price, categories } = req.body;
 

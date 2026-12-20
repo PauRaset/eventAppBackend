@@ -1,6 +1,7 @@
 // utils/sendTicketEmail.js
 const sgMail = require('@sendgrid/mail');
 const { buildTicketPdf } = require('./buildTicketPdf');
+const { redact } = require('./logRedact'); // emails y teléfonos fuera de los logs
 
 // Validación de credenciales en arranque (para fallar pronto en prod)
 if (!process.env.SENDGRID_API_KEY) {
@@ -15,12 +16,13 @@ function logSgError(err) {
   if (!err) return;
   try {
     if (err.response && err.response.body) {
-      console.error('[sendTicketEmail] SendGrid error body:', JSON.stringify(err.response.body));
+      // SendGrid puede repetir el destinatario en sus errores: se tapa
+      console.error('[sendTicketEmail] SendGrid error body:', redact(JSON.stringify(err.response.body)));
     } else {
-      console.error('[sendTicketEmail] SendGrid error:', err.message || err);
+      console.error('[sendTicketEmail] SendGrid error:', redact(String(err.message || err)));
     }
   } catch (_) {
-    console.error('[sendTicketEmail] SendGrid error (stringified failed):', err);
+    console.error('[sendTicketEmail] SendGrid error (stringified failed):', redact(String(err && err.message)));
   }
 }
 
@@ -62,6 +64,8 @@ async function sendTicketEmail({
   buyerName = '',
   seatLabel = '',
   ticketTheme = '',
+  // Solo para los logs: la orden se identifica por su id (nunca el email)
+  orderId = '',
 }) {
   if (!process.env.SENDGRID_FROM) {
     throw new Error('Falta la variable SENDGRID_FROM (remitente) en el .env');
@@ -89,7 +93,8 @@ async function sendTicketEmail({
   // Para texto/preview usamos el primero
   const first = normalizedTickets[0];
 
-  console.log('[sendTicketEmail] to=', to, 'from=', process.env.SENDGRID_FROM);
+  // Sin el destinatario: la orden por su id
+  console.log('[sendTicketEmail] order=', orderId ? String(orderId) : '-');
   console.log('[sendTicketEmail] eventTitle=', eventTitle, 'clubName=', clubName);
   console.log('[sendTicketEmail] ticketTheme=', ticketTheme, 'qty=', normalizedTickets.length);
 

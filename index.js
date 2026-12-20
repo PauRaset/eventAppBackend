@@ -1,5 +1,7 @@
 // index.js (entrypoint)
 require("dotenv").config();
+// Logs sin emails ni teléfonos (red de seguridad; ver utils/logRedact.js). Lo primero.
+require("./utils/logRedact").installLogRedaction();
 const express = require("express");
 const mongoose = require("mongoose");
 const cors = require("cors");

@@ -290,7 +290,6 @@ async function findClubByOwnerEmail(event, logTag) {
   console.log(`[${logTag}] club resuelto por EMAIL del propietario:`, {
     eventId: String(event._id),
     clubId: String(club._id),
-    ownerEmail,
   });
 
   try {
