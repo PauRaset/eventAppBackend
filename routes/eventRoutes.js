@@ -24,6 +24,7 @@ const { makeToken } = require("../utils/ticketToken");
 const User = require("../models/User");
 const Notification = require("../models/Notification");
 const { sendPushNotificationToUser } = require("../utils/sendPushNotification");
+const { notificationText, languageForUser, languagesForUsers } = require("../utils/notificationText");
 const { geocodeAddress, applyGeo, buildAddress } = require("../utils/geocode");
 const { sanitizeTiers, validateTierChanges, syncEventPrice } = require("../utils/tiers");
 const { accessInfo, accessTypeOf, validateAccessType, deriveAccessType } = require("../utils/accessType");
@@ -271,9 +272,11 @@ async function createPhotoReactionNotification({ req, event, photo, reactionType
     if (String(actorId) === String(ownerId)) return;
 
     const actor = await User.findById(actorId).select("username displayName phoneNumber profilePicture").lean();
-    const actorName = actor ? publicUsername(actor) : "Alguien";
-
-    const eventTitle = event?.title || "un evento";
+    // Texto en el idioma de quien la recibe (sin idioma = es, el de siempre)
+    const text = notificationText(await languageForUser(ownerId), "photo_reaction", {
+      actorName: actor ? publicUsername(actor) : null,
+      eventTitle: event?.title,
+    });
     const photoId = photo?.photoId || rawPhotoValue(photo) || "";
     const previewImage = absUrlFromUpload(req, rawPhotoValue(photo));
 
@@ -288,16 +291,16 @@ async function createPhotoReactionNotification({ req, event, photo, reactionType
       {
         $set: {
           reactionType,
-          title: "Nueva reacción en tu foto",
-          body: `${actorName} reaccionó a tu foto en ${eventTitle}.`,
+          title: text.title,
+          body: text.body,
           routeTarget: `event:${event._id}/photos`,
           previewImage,
           read: false,
           readAt: null,
           pushSent: false,
           meta: {
+            ...text.meta,
             reactionLabel: reactionLabel(reactionType),
-            eventTitle,
           },
         },
         $setOnInsert: {
@@ -329,7 +332,6 @@ async function createNewEventPhotoNotifications({ req, event, photo }) {
     if (!event || !photo) return;
 
     const eventId = event._id;
-    const eventTitle = event.title || "un evento";
     const photoId = photo?.photoId || rawPhotoValue(photo) || "";
     const previewImage = absUrlFromUpload(req, rawPhotoValue(photo));
     const uploaderId = photo?.by ? String(photo.by) : null;
@@ -348,7 +350,10 @@ async function createNewEventPhotoNotifications({ req, event, photo }) {
 
     if (!recipients.length) return;
 
+    const langs = await languagesForUsers(recipients);
     for (const userId of recipients) {
+      // Texto en el idioma de cada destinatario (sin idioma = es)
+      const text = notificationText(langs.get(String(userId)), "new_event_photo", { eventTitle: event.title });
       const notification = await Notification.findOneAndUpdate(
         {
           user: userId,
@@ -358,15 +363,15 @@ async function createNewEventPhotoNotifications({ req, event, photo }) {
         },
         {
           $set: {
-            title: "Nuevas fotos disponibles",
-            body: `Se añadieron nuevas fotos a ${eventTitle}.`,
+            title: text.title,
+            body: text.body,
             routeTarget: `event:${eventId}/photos`,
             previewImage,
             read: false,
             readAt: null,
             pushSent: false,
             meta: {
-              eventTitle,
+              ...text.meta,
               photoId,
             },
           },
@@ -2491,15 +2496,18 @@ async function notifyTicketAssigned({ req, ticket, recipient }) {
         ? Event.findById(ticket.eventId).select("_id title image").lean()
         : null,
     ]);
-    const buyerName = buyer ? publicUsername(buyer) : "Alguien";
-    const eventTitle = ev?.title || "un evento";
+    // Texto en el idioma de quien la recibe (sin idioma = es)
+    const text = notificationText(await languageForUser(recipient._id), "ticket_assigned", {
+      buyerName: buyer ? publicUsername(buyer) : null,
+      eventTitle: ev?.title,
+    });
 
     const notification = await Notification.findOneAndUpdate(
       { user: recipient._id, type: "ticket_assigned", ticketId: ticket._id },
       {
         $set: {
-          title: "Tienes una entrada",
-          body: `${buyerName} te ha dado una entrada para ${eventTitle}`,
+          title: text.title,
+          body: text.body,
           // Mismo criterio que `event:<id>/photos`: entidad + pestaña
           routeTarget: `profile:${recipient._id}/tickets`,
           previewImage: ev ? absUrlFromUpload(req, ev.image) : null,
@@ -2508,7 +2516,7 @@ async function notifyTicketAssigned({ req, ticket, recipient }) {
           read: false,
           readAt: null,
           pushSent: false,
-          meta: { eventTitle, givenByUsername: buyer ? publicUsername(buyer) : "" },
+          meta: { ...text.meta, givenByUsername: buyer ? publicUsername(buyer) : "" },
         },
         $setOnInsert: { user: recipient._id, type: "ticket_assigned", ticketId: ticket._id },
       },
@@ -5240,6 +5248,8 @@ module.exports.anyAuth = anyAuth;
 module.exports.ensureUserId = ensureUserId;
 module.exports.syncPromotionAfterAttend = syncPromotionAfterAttend;
 module.exports.promotionClubKeyForEvent = promotionClubKeyForEvent;
+// Notificaciones (para tests): título/cuerpo en el idioma del destinatario
+module.exports.notificationHelpers = { createPhotoReactionNotification, createNewEventPhotoNotifications, notifyTicketAssigned };
 module.exports.usableEmailForTickets = usableEmailForTickets;
 // Página pública del promotor (routes/publicPromoterRoutes.js)
 module.exports.formatEventCard = formatEventCard;

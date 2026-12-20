@@ -6,6 +6,7 @@ const UserClubPromotionProgress = require('../models/UserClubPromotionProgress')
 const PromotionClaim = require('../models/PromotionClaim');
 const Notification = require('../models/Notification');
 const { sendPushNotificationToUser } = require('../utils/sendPushNotification');
+const { notificationText, languageForUser } = require('../utils/notificationText');
 const { getTemplatesForClub: getTemplatesForClubShared } = require('../utils/promotionTemplates');
 const { publicDisplayName } = require('../utils/publicName'); // nombres públicos, nunca del teléfono
 const {
@@ -42,18 +43,24 @@ function now() {
   return new Date();
 }
 
+// Título y cuerpo: notif.<type> en el idioma del destinatario (sin idioma = es,
+// el texto de siempre). clubName null = sin club ("Tu club" en su idioma).
 async function createPromotionNotification({
   userId,
   type,
-  title,
-  body,
+  textParams = {},
+  generic = false,
   clubId = null,
-  clubName = '',
+  clubName = null,
   previewImage = null,
   meta = {},
 }) {
   try {
-    if (!userId || !type || !title) return;
+    if (!userId || !type) return;
+
+    const text = notificationText(await languageForUser(userId), type, { ...textParams, clubName }, { generic });
+    const { title, body } = text;
+    clubName = text.meta.clubName;
 
     const notification = await Notification.create({
       user: userId,
@@ -66,6 +73,7 @@ async function createPromotionNotification({
       read: false,
       readAt: null,
       meta: {
+        ...text.meta,
         clubId,
         clubName,
         ...meta,
@@ -1846,10 +1854,10 @@ exports.approveClaim = async (req, res) => {
       await createPromotionNotification({
         userId: claim.user,
         type: 'promotion_completed',
-        title: 'Misión completada',
-        body: `${mission.title || 'Has completado una misión'} en ${clubName}.`,
+        textParams: { missionTitle: mission.title || '' },
+        generic: !mission.title,
         clubId: claim.club,
-        clubName,
+        clubName: clubDoc ? clubName : null,
         previewImage: clubAvatar,
         meta: {
           missionKey: mission.missionKey || null,
@@ -1871,10 +1879,9 @@ exports.approveClaim = async (req, res) => {
         await createPromotionNotification({
           userId: claim.user,
           type: 'promotion_level_up',
-          title: `Nivel ${level.levelNumber} completado`,
-          body: `Has desbloqueado nuevas recompensas en ${clubName}.`,
+          textParams: { levelNumber: level.levelNumber },
           clubId: claim.club,
-          clubName,
+          clubName: clubDoc ? clubName : null,
           previewImage: clubAvatar,
           meta: {
             levelNumber: level.levelNumber,
@@ -2046,10 +2053,8 @@ exports.redeemCurrentLevelReward = async (req, res) => {
     await createPromotionNotification({
       userId: mongoUser._id,
       type: 'promotion_reward_claimed',
-      title: 'Premio canjeado',
-      body: `Has canjeado una recompensa de ${clubName}.`,
       clubId,
-      clubName,
+      clubName: clubDoc ? clubName : null,
       previewImage: clubAvatar,
       meta: {
         levelNumber: level.levelNumber,

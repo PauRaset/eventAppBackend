@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const User = require('../models/User');
 const Notification = require('../models/Notification');
 const { sendPushNotificationToUser } = require('../utils/sendPushNotification');
+const { notificationText, languageForUser } = require('../utils/notificationText');
 const UserClubPromotionProgress = require('../models/UserClubPromotionProgress');
 // Estado de seguimiento calculado (relación completa, solicitudes) sin cargar listas
 const { followState, followStatesFor } = require('../utils/followState');
@@ -85,6 +86,10 @@ const createFollowNotification = async ({ actor, target, isRequest = false }) =>
     if (String(actor._id) === String(target._id)) return;
 
     const actorName = displayNameForUser(actor);
+    // Texto en el idioma de quien la recibe (sin idioma = es, el de siempre)
+    const text = notificationText(await languageForUser(target._id), isRequest ? 'follow_request' : 'follow', {
+      actorName: actor ? publicUsername(actor) : null,
+    });
 
     const notification = await Notification.findOneAndUpdate(
       {
@@ -94,10 +99,8 @@ const createFollowNotification = async ({ actor, target, isRequest = false }) =>
       },
       {
         $set: {
-          title: isRequest ? 'Solicitud de seguimiento' : 'Nuevo seguidor',
-          body: isRequest
-            ? `${actorName} quiere seguirte.`
-            : `${actorName} empezó a seguirte.`,
+          title: text.title,
+          body: text.body,
           routeTarget: isRequest
             ? `follow_request:${actor._id}`
             : `profile:${actor._id}`,
@@ -106,6 +109,7 @@ const createFollowNotification = async ({ actor, target, isRequest = false }) =>
           readAt: null,
           pushSent: false,
           meta: {
+            ...text.meta,
             actorUsername: actorName,
             requestPending: !!isRequest,
           },
@@ -137,18 +141,21 @@ const createFollowAcceptedNotification = async ({ owner, requester }) => {
   try {
     if (!owner?._id || !requester?._id) return;
     const ownerName = displayNameForUser(owner);
+    const text = notificationText(await languageForUser(requester._id), 'follow_accepted', {
+      actorName: publicUsername(owner),
+    });
     const notification = await Notification.findOneAndUpdate(
       { user: requester._id, actor: owner._id, type: 'follow_accepted' },
       {
         $set: {
-          title: 'Solicitud aceptada',
-          body: `${ownerName} ha aceptado tu solicitud`,
+          title: text.title,
+          body: text.body,
           routeTarget: `profile:${owner._id}`,
           previewImage: previewImageForUser(owner),
           read: false,
           readAt: null,
           pushSent: false,
-          meta: { actorUsername: ownerName },
+          meta: { ...text.meta, actorUsername: ownerName },
         },
         $setOnInsert: { user: requester._id, actor: owner._id, type: 'follow_accepted' },
       },
