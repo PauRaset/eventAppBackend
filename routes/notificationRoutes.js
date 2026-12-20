@@ -4,6 +4,7 @@ const { publicUsername } = require('../utils/publicName'); // nunca nada del tel
 const express = require('express');
 const mongoose = require('mongoose');
 const admin = require('../middlewares/firebaseAdmin');
+const { tokenLogContext } = require('../utils/tokenLog'); // ruta + tipo de token, nunca el token
 
 const Notification = require('../models/Notification');
 const User = require('../models/User');
@@ -47,7 +48,7 @@ async function requireUser(req, res, next) {
     try {
       decoded = await admin.auth().verifyIdToken(token);
     } catch (e) {
-      console.error('[notifications requireUser] token no válido:', e?.message || e);
+      console.error('[notifications requireUser] token no válido:', e?.message || e, '·', tokenLogContext(req, token));
       return res.status(401).json({ message: 'Token inválido' });
     }
 

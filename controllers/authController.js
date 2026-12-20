@@ -2,6 +2,7 @@ const User = require("../models/User");
 const jwt = require("jsonwebtoken");
 const admin = require("../middlewares/firebaseAdmin"); // asegura inicialización
 const { onboardingFields } = require("../utils/onboarding");
+const { tokenLogContext } = require("../utils/tokenLog"); // ruta + tipo de token, nunca el token
 
 // =============== LOGIN CON FACEBOOK (lo que ya tenías) ===============
 /*
@@ -94,7 +95,7 @@ exports.firebaseLogin = async (req, res) => {
     try {
       decoded = await admin.auth().verifyIdToken(idToken);
     } catch (err) {
-      console.error("[firebaseLogin] token no válido:", err?.message || err);
+      console.error("[firebaseLogin] token no válido:", err?.message || err, "·", tokenLogContext(req, idToken));
       return res.status(401).json({ message: "Token de Firebase no válido" });
     }
 

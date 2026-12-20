@@ -1,6 +1,7 @@
 // middlewares/requireFirebase.js
 const { admin } = require('../firebase');
 const User = require('../models/User');
+const { tokenLogContext } = require('../utils/tokenLog'); // ruta + tipo de token, nunca el token
 
 /**
  * Extrae el ID token de:
@@ -28,7 +29,7 @@ module.exports = async function requireFirebase(req, res, next) {
     try {
       decoded = await admin.auth().verifyIdToken(token);
     } catch (err) {
-      console.error('Firebase verifyIdToken error:', err && err.message);
+      console.error('Firebase verifyIdToken error:', err && err.message, '·', tokenLogContext(req, token));
       return res.status(401).json({ message: 'Token inválido' });
     }
 

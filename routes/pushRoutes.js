@@ -2,6 +2,7 @@
 
 const express = require('express');
 const admin = require('../middlewares/firebaseAdmin');
+const { tokenLogContext } = require('../utils/tokenLog'); // ruta + tipo de token, nunca el token
 
 const User = require('../models/User');
 
@@ -44,7 +45,7 @@ async function requireUser(req, res, next) {
     try {
       decoded = await admin.auth().verifyIdToken(token);
     } catch (e) {
-      console.error('[push requireUser] token no válido:', e?.message || e);
+      console.error('[push requireUser] token no válido:', e?.message || e, '·', tokenLogContext(req, token));
       return res.status(401).json({ message: 'Token inválido' });
     }
 

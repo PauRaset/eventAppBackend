@@ -1,6 +1,8 @@
 // middlewares/authMiddleware.js
 const jwt = require('jsonwebtoken');
 const admin = require('./firebaseAdmin');
+// Logs de token no válido: ruta + tipo de token, nunca el token
+const { tokenLogContext } = require('../utils/tokenLog');
 
 /* ───────────────────────────── Helpers ───────────────────────────── */
 
@@ -113,7 +115,7 @@ async function verifyFirebaseIdToken(req, res, next) {
         attachUserId(req, String(id), legacy);
         return next();
       } catch (_legacyErr) {
-        console.error('[authMiddleware.verifyFirebaseIdToken] token inválido (ni Firebase ni JWT propio):', fbErr?.message || fbErr);
+        console.error('[authMiddleware.verifyFirebaseIdToken] token inválido (ni Firebase ni JWT propio):', fbErr?.message || fbErr, '·', tokenLogContext(req, idToken));
         return res.status(403).json({ message: 'Token no válido' });
       }
     }
@@ -139,14 +141,18 @@ async function anyAuth(req, res, next) {
   // 2) Firebase
   const idToken = extractBearerFromHeader(req);
   if (idToken) {
+    let fbError = null;
     try {
       const decoded = await admin.auth().verifyIdToken(idToken);
       req.firebaseUser = decoded;
       attachUserId(req, decoded.uid);
       return next();
     } catch (error) {
-      console.warn('[authMiddleware:anyAuth] Firebase token inválido:', error?.message || error);
+      fbError = error;
     }
+    // El aviso solo si el JWT propio tampoco vale (si vale, la petición sigue y no es un error)
+    const warnFb = () =>
+      console.warn('[authMiddleware:anyAuth] Firebase token inválido:', fbError?.message || fbError, '·', tokenLogContext(req, idToken));
     try {
       // Fallback: a veces el cliente manda nuestro JWT como "Bearer"
       const decoded = jwt.verify(idToken, process.env.JWT_SECRET);
@@ -156,8 +162,9 @@ async function anyAuth(req, res, next) {
         attachUserId(req, String(id), decoded);
         return next();
       }
+      warnFb();
     } catch (_e) {
-      // ignore
+      warnFb();
     }
   }
 
@@ -183,7 +190,7 @@ async function optionalAnyAuth(req, _res, next) {
       attachUserId(req, decoded.uid);
     } catch (error) {
       // Silencioso: es opcional
-      console.warn('[authMiddleware:optionalAnyAuth] Firebase token inválido:', error?.message || error);
+      console.warn('[authMiddleware:optionalAnyAuth] Firebase token inválido:', error?.message || error, '·', tokenLogContext(req, idToken));
     }
   }
   return next();
@@ -224,7 +231,7 @@ function authenticateToken(req, res, next) {
         next();
       })
       .catch((err) => {
-        console.error('[authMiddleware.authenticateToken] Token no válido (ni JWT ni Firebase):', err?.message || err);
+        console.error('[authMiddleware.authenticateToken] Token no válido (ni JWT ni Firebase):', err?.message || err, '·', tokenLogContext(req, bearer));
         res.status(403).json({ message: 'Token no válido' });
       });
   }
