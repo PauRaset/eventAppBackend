@@ -75,6 +75,20 @@ async function enrichUsers(items, idKey = 'userId') {
 const { requireClubAccessByParam } = require('./clubRoutes');
 const clubAccess = requireClubAccessByParam('clubId');
 
+// Plazas de lista (gratis o de pago) pagadas, aparte de las ventas.
+const LIST_GROUP = {
+  $group: {
+    _id: null,
+    orders: { $sum: 1 },
+    tickets: { $sum: { $ifNull: ['$qty', 0] } },
+    revenueEUR: { $sum: { $ifNull: ['$amountEUR', 0] } },
+  },
+};
+function listTotals(raw) {
+  const r = (raw && raw[0]) || {};
+  return { orders: Number(r.orders || 0), tickets: Number(r.tickets || 0), revenueEUR: Number(r.revenueEUR || 0) };
+}
+
 router.get('/club/:clubId/summary', ...clubAccess, async (req, res) => {
   try {
     const { clubId } = req.params;
@@ -82,9 +96,12 @@ router.get('/club/:clubId/summary', ...clubAccess, async (req, res) => {
       return res.status(400).json({ ok: false, error: 'clubId required' });
     }
 
+    // Las plazas de lista (channel 'list') no son ventas ni referidos: fuera
+    // de totales, top usuarios y top eventos; salen aparte en `list`.
     const paidOrdersMatch = {
       clubId: String(clubId),
       status: 'paid',
+      channel: { $ne: 'list' },
     };
 
     const [
@@ -95,6 +112,7 @@ router.get('/club/:clubId/summary', ...clubAccess, async (req, res) => {
       topUsersClicksRaw,
       topEventsClicksRaw,
       byChannelRaw,
+      listTotalsRaw,
     ] = await Promise.all([
       Order.aggregate([
         { $match: paidOrdersMatch },
@@ -189,6 +207,8 @@ router.get('/club/:clubId/summary', ...clubAccess, async (req, res) => {
             },
           ])
         : Promise.resolve([]),
+
+      Order.aggregate([{ $match: { clubId: String(clubId), status: 'paid', channel: 'list' } }, LIST_GROUP]),
     ]);
 
     const orderTotals = orderTotalsRaw[0] || {
@@ -343,6 +363,7 @@ router.get('/club/:clubId/summary', ...clubAccess, async (req, res) => {
       topUsers,
       topEvents,
       byChannel,
+      list: listTotals(listTotalsRaw),
     });
   } catch (e) {
     console.error('[referrals analytics summary]', e);
@@ -379,6 +400,7 @@ router.get('/club/:clubId/event/:eventId', ...clubAccess, async (req, res) => {
           clubId: String(clubId),
           eventId: String(eventId),
           status: 'paid',
+          channel: { $ne: 'list' },
           refUserId: { $ne: null },
         },
       },
@@ -400,7 +422,10 @@ router.get('/club/:clubId/event/:eventId', ...clubAccess, async (req, res) => {
       { $sort: { revenueEUR: -1, tickets: -1, orders: -1 } },
     ];
 
-    const salesRows = await Order.aggregate(pipeline);
+    const [salesRows, listRaw] = await Promise.all([
+      Order.aggregate(pipeline),
+      Order.aggregate([{ $match: { clubId: String(clubId), eventId: String(eventId), status: 'paid', channel: 'list' } }, LIST_GROUP]),
+    ]);
 
     // === Click analytics (from ShareLink) ===
     let clickRows = [];
@@ -546,7 +571,7 @@ router.get('/club/:clubId/event/:eventId', ...clubAccess, async (req, res) => {
       user: entry.user || null, // ya público (enrichUsers)
     }));
 
-    return res.json({ ok: true, clubId, eventId, referrals, rows });
+    return res.json({ ok: true, clubId, eventId, referrals, rows, list: listTotals(listRaw) });
   } catch (e) {
     console.error('[referrals analytics]', e);
     return res.status(500).json({ ok: false, error: 'server_error' });
