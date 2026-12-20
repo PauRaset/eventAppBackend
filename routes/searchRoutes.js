@@ -14,6 +14,8 @@ const { anyAuthWithId, optionalAnyAuth } = require("../middlewares/authMiddlewar
 const { attendanceInfo, resolveViewerId, resolveViewer, withoutAttendees } = require("../utils/privacy");
 const { blockedIdSet } = require("../utils/blocks"); // búsqueda de usuarios: sin bloqueados
 const mongoose = require("mongoose");
+// Eventos: mismo criterio de visibilidad que la home y el buscador nuevo
+const { hiddenUserIds, visibleEventsMatch } = require("../utils/discover");
 
 // 30 búsquedas de usuarios por minuto por usuario autenticado (va DESPUÉS de anyAuthWithId)
 const userSearchLimiter = rateLimit({
@@ -109,7 +111,8 @@ router.get("/events", optionalAnyAuth, async (req, res) => {
 
     const { page, pageSize, skip } = getPagination(req);
 
-    const filter = {};
+    // Sin borradores ni eventos de cuentas suspendidas o con bloqueo con quien consulta
+    const filter = visibleEventsMatch(await hiddenUserIds(await resolveViewer(req)));
     if (qRaw) {
       const rx = new RegExp(escapeRegex(qRaw), "i");
       filter.$or = [

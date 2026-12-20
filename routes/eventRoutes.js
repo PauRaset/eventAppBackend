@@ -132,6 +132,15 @@ const eventAge = require("../utils/eventAge");
 const { ageInfo } = eventAge;
 // Privacidad: attendeesCount/iAttend en los listados y canSee en los asistentes
 const { attendanceInfo, resolveViewerId, resolveViewer, canSee, withoutAttendees } = require("../utils/privacy");
+// Listados públicos: mismo criterio de visibilidad que la home y el buscador
+// (publicados; sin creadores suspendidos ni con bloqueo con quien consulta)
+const { hiddenUserIds, visibleEventsMatch } = require("../utils/discover");
+
+/** Filtro de los eventos que quien consulta puede ver en los listados (utils/discover). */
+async function visibleEventsFilter(req) {
+  const viewer = await resolveViewer(req);
+  return visibleEventsMatch(await hiddenUserIds(viewer));
+}
 
 // Inicializa firebase-admin (y permite usar admin directamente)
 require("../middlewares/firebaseAdmin");
@@ -1877,7 +1886,9 @@ router.get("/mine", anyAuth, ensureUserId, async (req, res) => {
 ------------------------------------------------------------------- */
 router.get("/", optionalUserId, async (req, res) => {
   try {
-    const events = await Event.find().populate("createdBy", "username phoneNumber profilePicture displayName").lean();
+    // Sin borradores ni eventos de cuentas suspendidas o con bloqueo (/events/mine sigue con los propios)
+    const visible = await visibleEventsFilter(req);
+    const events = await Event.find(visible).populate("createdBy", "username phoneNumber profilePicture displayName").lean();
     const viewerId = await resolveViewerId(req); // una sola consulta, para iAttend
 
     const formattedEvents = events.map((event) => {
@@ -1973,6 +1984,7 @@ router.get("/search", optionalUserId, async (req, res) => {
     // Busca por campos comunes.
     // (Si quieres afinar luego: categorías, clubName/entityName, etc.)
     const filter = {
+      ...(await visibleEventsFilter(req)), // sin borradores, suspendidos ni bloqueos
       $or: [
         { title: rx },
         { description: rx },
@@ -2047,7 +2059,8 @@ router.get("/map", optionalUserId, async (req, res) => {
       ],
     };
 
-    let filter = { ...geoFilter, ...dateFilter };
+    // + sin eventos de cuentas suspendidas o con bloqueo con quien consulta
+    let filter = { ...(await visibleEventsFilter(req)), ...geoFilter, ...dateFilter };
 
     // Bounding box opcional: ?swLat=&swLng=&neLat=&neLng=
     const { swLat, swLng, neLat, neLng } = req.query;
