@@ -4859,7 +4859,9 @@ router.post("/:id/attend", anyAuth, ensureUserId, requireOnboardingToAttend, asy
           await docRef.delete().catch(() => {});
         }
       } catch (e) {
-        console.warn("[attend] No se pudo reflejar en Firestore:", e?.message || e);
+        // Con un token que no es de Firebase (p. ej. el JWT propio) aquí sale
+        // «no "kid" claim»: ruta, tipo de token y cliente, nunca el token
+        console.warn("[attend] No se pudo reflejar en Firestore:", e?.message || e, "·", require("../utils/tokenLog").tokenLogContext(req, firebaseToken));
       }
     }
 
