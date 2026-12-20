@@ -1013,7 +1013,7 @@ async function startDirectCheckout(req, res) {
       // Descripción opcional para Stripe
       const descriptionParts = [];
       if (event.city) descriptionParts.push(event.city);
-      if (event.date) descriptionParts.push(new Date(event.date).toLocaleDateString('es-ES'));
+      if (event.date) descriptionParts.push(new Date(event.date).toLocaleDateString('es-ES', { timeZone: 'Europe/Madrid' }));
       const productDescription =
         descriptionParts.length > 0
           ? descriptionParts.join(' • ')
@@ -1462,7 +1462,7 @@ async function listCheckout(req, res, body, eventId) {
   const eventImageUrl = resolveEventImageUrl(req, event);
   const descriptionParts = [event.title || 'Evento NightVibe'];
   if (event.city) descriptionParts.push(event.city);
-  if (event.date) descriptionParts.push(new Date(event.date).toLocaleDateString('es-ES'));
+  if (event.date) descriptionParts.push(new Date(event.date).toLocaleDateString('es-ES', { timeZone: 'Europe/Madrid' }));
 
   const returnUrl = returnUrlParsed.value;
   const successUrl = returnUrl
@@ -1791,7 +1791,7 @@ router.post('/checkout', anyAuthMw, resolveAppUser, requireOnboarding, checkoutL
 
     const descriptionParts = [];
     if (event.city) descriptionParts.push(event.city);
-    if (event.date) descriptionParts.push(new Date(event.date).toLocaleDateString('es-ES'));
+    if (event.date) descriptionParts.push(new Date(event.date).toLocaleDateString('es-ES', { timeZone: 'Europe/Madrid' }));
     const productDescription =
       descriptionParts.length > 0 ? descriptionParts.join(' • ') : 'Entrada para evento NightVibe';
 
