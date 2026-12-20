@@ -255,21 +255,21 @@ const resolveUserByKey = async (key) => {
 /** Quién pide y a quién. -> { me, target } | { error: [status, body] } */
 const resolvePair = async (req, rawTargetId) => {
   const meId = pickUserId(req);
-  if (!meId) return { error: [401, { message: 'Falta token de autenticación' }] };
-  if (!rawTargetId) return { error: [400, { message: 'targetId requerido o inválido' }] };
+  if (!meId) return { error: [401, { error: "missing_auth_token", message: 'Falta token de autenticación' }] };
+  if (!rawTargetId) return { error: [400, { error: "invalid_target_id", message: 'targetId requerido o inválido' }] };
   const me = await resolveUserByKey(meId);
-  if (!me) return { error: [401, { message: 'No autorizado' }] };
+  if (!me) return { error: [401, { error: "unauthorized", message: 'No autorizado' }] };
   const target = await resolveUserByKey(String(rawTargetId));
-  if (!target) return { error: [404, { message: 'Usuario objetivo no encontrado' }] };
+  if (!target) return { error: [404, { error: "user_not_found", message: 'Usuario objetivo no encontrado' }] };
   if (String(me._id) === String(target._id)) {
-    return { error: [400, { message: 'No puedes seguirte a ti mismo' }] };
+    return { error: [400, { error: "cannot_follow_self", message: 'No puedes seguirte a ti mismo' }] };
   }
   // Bloqueo: si me ha bloqueado, para mí no existe (404, como un perfil
   // inexistente); si le he bloqueado yo, 403 para que la app pida desbloquear.
   const iBlocked = (me.blockedUsers || []).some((b) => String(b && b.user) === String(target._id));
   if (iBlocked) return { error: [403, { error: 'blocked', message: 'Has bloqueado a este usuario' }] };
   if ((target.blockedUsers || []).some((b) => String(b && b.user) === String(me._id))) {
-    return { error: [404, { message: 'Usuario objetivo no encontrado' }] };
+    return { error: [404, { error: "user_not_found", message: 'Usuario objetivo no encontrado' }] };
   }
   return { me, target };
 };
@@ -359,7 +359,7 @@ const followAction = (name, pickTargetId, run) => async (req, res) => {
     return sendFollowState(res, action, p.me, p.target);
   } catch (err) {
     console.error(`[${name}] err`, err);
-    return res.status(500).json({ message: 'Error en servidor' });
+    return res.status(500).json({ error: "server_error", message: 'Error en servidor' });
   }
 };
 
@@ -422,20 +422,20 @@ const blockedSetForRequest = async (req) => {
 exports.getFollowers = async (req, res) => {
   try {
     if (!isObjectId(req.params.id)) {
-      return res.status(404).json({ message: 'Usuario no encontrado' });
+      return res.status(404).json({ error: "user_not_found", message: 'Usuario no encontrado' });
     }
 
     const u = await User.findById(req.params.id)
       .select(`followers ${PRIVACY_FIELDS}`)
       .populate('followers', '_id username phoneNumber profilePicture')
       .lean(); // en bruto: si no, privacy/privateProfile/profilePrivate no se leen
-    if (!u) return res.status(404).json({ message: 'Usuario no encontrado' });
+    if (!u) return res.status(404).json({ error: "user_not_found", message: 'Usuario no encontrado' });
     const hide = await blockedSetForRequest(req);
     if (hide.has(String(u._id))) return res.status(404).json(NOT_FOUND_USER);
     u.followers = (u.followers || []).filter((f) => f && !hide.has(String(f._id)));
 
     if (!(await canViewSocialLists(req, u))) {
-      return res.status(403).json({ message: 'Este perfil es privado' });
+      return res.status(403).json({ error: "profile_private", message: 'Este perfil es privado' });
     }
 
     // Misma forma que antes ({ _id, username, profilePicture }); username público, sin teléfono
@@ -446,7 +446,7 @@ exports.getFollowers = async (req, res) => {
     res.json({ count: followers.length, followers });
   } catch (err) {
     console.error('[getFollowers] error', err);
-    res.status(500).json({ message: 'Error en servidor' });
+    res.status(500).json({ error: "server_error", message: 'Error en servidor' });
   }
 };
 
@@ -454,20 +454,20 @@ exports.getFollowers = async (req, res) => {
 exports.getFollowing = async (req, res) => {
   try {
     if (!isObjectId(req.params.id)) {
-      return res.status(404).json({ message: 'Usuario no encontrado' });
+      return res.status(404).json({ error: "user_not_found", message: 'Usuario no encontrado' });
     }
 
     const u = await User.findById(req.params.id)
       .select(`following followers ${PRIVACY_FIELDS}`)
       .populate('following', '_id username phoneNumber profilePicture')
       .lean(); // en bruto: si no, privacy/privateProfile/profilePrivate no se leen
-    if (!u) return res.status(404).json({ message: 'Usuario no encontrado' });
+    if (!u) return res.status(404).json({ error: "user_not_found", message: 'Usuario no encontrado' });
     const hide = await blockedSetForRequest(req);
     if (hide.has(String(u._id))) return res.status(404).json(NOT_FOUND_USER);
     u.following = (u.following || []).filter((f) => f && !hide.has(String(f._id)));
 
     if (!(await canViewSocialLists(req, u))) {
-      return res.status(403).json({ message: 'Este perfil es privado' });
+      return res.status(403).json({ error: "profile_private", message: 'Este perfil es privado' });
     }
 
     // Misma forma que antes ({ _id, username, profilePicture }); username público, sin teléfono
@@ -478,7 +478,7 @@ exports.getFollowing = async (req, res) => {
     res.json({ count: following.length, following });
   } catch (err) {
     console.error('[getFollowing] error', err);
-    res.status(500).json({ message: 'Error en servidor' });
+    res.status(500).json({ error: "server_error", message: 'Error en servidor' });
   }
 };
 
@@ -624,7 +624,7 @@ const listSocialPage = (kind) => async (req, res) => {
     });
   } catch (err) {
     console.error(`[listSocialPage:${kind}] error`, err);
-    return res.status(500).json({ message: 'Error en servidor' });
+    return res.status(500).json({ error: "server_error", message: 'Error en servidor' });
   }
 };
 
@@ -663,7 +663,7 @@ exports.removeFollower = async (req, res) => {
     return res.json({ ok: true, removed: true, followersCount: refreshed?.followersCount ?? 0 });
   } catch (err) {
     console.error('[removeFollower] err', err);
-    return res.status(500).json({ message: 'Error en servidor' });
+    return res.status(500).json({ error: "server_error", message: 'Error en servidor' });
   }
 };
 
@@ -672,19 +672,19 @@ exports.removeFollower = async (req, res) => {
 // ———————————————————————————————————————————————————————————————————————
 exports.getUserStats = async (req, res) => {
   try {
-    if (!isObjectId(req.params.id)) return res.status(404).json({ message: 'Usuario no encontrado' });
+    if (!isObjectId(req.params.id)) return res.status(404).json({ error: "user_not_found", message: 'Usuario no encontrado' });
 
     // Quién consulta, por _id de Mongo (el token puede traer el uid de Firebase).
     // Estado con utils/followState: relación COMPLETA para isFollowing y
     // requestPending solo en un perfil privado (en uno público no hay nada que aceptar).
     const viewer = await resolveUserByKey(pickUserId(req));
     const st = await followState(viewer && viewer._id, req.params.id);
-    if (!st.exists) return res.status(404).json({ message: 'Usuario no encontrado' });
+    if (!st.exists) return res.status(404).json({ error: "user_not_found", message: 'Usuario no encontrado' });
     if (
       (viewer && (await blocks().isBlockedPair(viewer._id, req.params.id))) ||
       (isObjectId(req.params.id) && (await User.exists({ _id: req.params.id, suspendedAt: { $type: 'date' } })))
     ) {
-      return res.status(404).json({ message: 'Usuario no encontrado' });
+      return res.status(404).json({ error: "user_not_found", message: 'Usuario no encontrado' });
     }
 
     res.json({
@@ -699,7 +699,7 @@ exports.getUserStats = async (req, res) => {
     });
   } catch (err) {
     console.error('[getUserStats] err', err);
-    res.status(500).json({ message: 'Error en servidor' });
+    res.status(500).json({ error: "server_error", message: 'Error en servidor' });
   }
 };
 
@@ -776,17 +776,17 @@ exports.acceptFollowRequest = async (req, res) => {
     const meId = pickUserId(req);
     const requesterId = req.params.id || req.body?.requesterId;
 
-    if (!meId) return res.status(401).json({ message: 'Falta token de autenticación' });
-    if (!requesterId) return res.status(400).json({ message: 'requesterId inválido' });
+    if (!meId) return res.status(401).json({ error: "missing_auth_token", message: 'Falta token de autenticación' });
+    if (!requesterId) return res.status(400).json({ error: "invalid_requester_id", message: 'requesterId inválido' });
 
     const me = await resolveUserByKey(meId);
     const requester = await resolveUserByKey(requesterId);
 
-    if (!me) return res.status(401).json({ message: 'No autorizado' });
-    if (!requester) return res.status(404).json({ message: 'Usuario solicitante no encontrado' });
-    if (String(me._id) === String(requester._id)) return res.status(400).json({ message: 'requesterId inválido' });
+    if (!me) return res.status(401).json({ error: "unauthorized", message: 'No autorizado' });
+    if (!requester) return res.status(404).json({ error: "user_not_found", message: 'Usuario solicitante no encontrado' });
+    if (String(me._id) === String(requester._id)) return res.status(400).json({ error: "invalid_requester_id", message: 'requesterId inválido' });
     if (await blocks().isBlockedPair(me._id, requester._id)) {
-      return res.status(404).json({ message: 'Solicitud no encontrada' });
+      return res.status(404).json({ error: "request_not_found", message: 'Solicitud no encontrada' });
     }
 
     const st = await followState(requester._id, me._id);
@@ -799,7 +799,7 @@ exports.acceptFollowRequest = async (req, res) => {
       return sendRequestAnswer(res, true, me, requester, { alreadyFollowing: true });
     }
     if (!st.rawRequestPending) {
-      return res.status(404).json({ message: 'Solicitud no encontrada' });
+      return res.status(404).json({ error: "request_not_found", message: 'Solicitud no encontrada' });
     }
 
     const { added } = await acceptRequestEdge(requester, me);
@@ -808,7 +808,7 @@ exports.acceptFollowRequest = async (req, res) => {
     return sendRequestAnswer(res, true, me, requester, { alreadyFollowing: false });
   } catch (err) {
     console.error('[acceptFollowRequest] err', err);
-    return res.status(500).json({ message: 'Error en servidor' });
+    return res.status(500).json({ error: "server_error", message: 'Error en servidor' });
   }
 };
 
@@ -817,14 +817,14 @@ exports.rejectFollowRequest = async (req, res) => {
     const meId = pickUserId(req);
     const requesterId = req.params.id || req.body?.requesterId;
 
-    if (!meId) return res.status(401).json({ message: 'Falta token de autenticación' });
-    if (!requesterId) return res.status(400).json({ message: 'requesterId inválido' });
+    if (!meId) return res.status(401).json({ error: "missing_auth_token", message: 'Falta token de autenticación' });
+    if (!requesterId) return res.status(400).json({ error: "invalid_requester_id", message: 'requesterId inválido' });
 
     const me = await resolveUserByKey(meId);
     const requester = await resolveUserByKey(requesterId);
 
-    if (!me) return res.status(401).json({ message: 'No autorizado' });
-    if (!requester) return res.status(404).json({ message: 'Usuario solicitante no encontrado' });
+    if (!me) return res.status(401).json({ error: "unauthorized", message: 'No autorizado' });
+    if (!requester) return res.status(404).json({ error: "user_not_found", message: 'Usuario solicitante no encontrado' });
 
     await Promise.all([
       User.updateOne({ _id: oid(requester._id) }, { $pull: { followRequestsSent: oid(me._id) } }),
@@ -848,7 +848,7 @@ exports.rejectFollowRequest = async (req, res) => {
     });
   } catch (err) {
     console.error('[rejectFollowRequest] err', err);
-    return res.status(500).json({ message: 'Error en servidor' });
+    return res.status(500).json({ error: "server_error", message: 'Error en servidor' });
   }
 };
 
@@ -933,7 +933,7 @@ exports.listFollowRequests = async (req, res) => {
     });
   } catch (err) {
     console.error('[listFollowRequests] err', err);
-    return res.status(500).json({ message: 'Error en servidor' });
+    return res.status(500).json({ error: "server_error", message: 'Error en servidor' });
   }
 };
 

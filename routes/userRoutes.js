@@ -186,7 +186,7 @@ async function ensureUserId(req, res, next) {
       return res.status(503).json({ error: "service_unavailable", message: "No se pudo resolver el usuario. Inténtalo de nuevo" });
     }
   }
-  return res.status(401).json({ message: "Usuario no autenticado" });
+  return res.status(401).json({ error: "unauthenticated", message: "Usuario no autenticado" });
 }
 
 /* -------------------------------------------------------------
@@ -250,7 +250,7 @@ router.get("/me/attending", anyAuth, ensureUserId, async (req, res) => {
     res.json(out);
   } catch (err) {
     console.error("[/me/attending] error:", err);
-    res.status(500).json({ message: "Error obteniendo tus eventos" });
+    res.status(500).json({ error: "server_error", message: "Error obteniendo tus eventos" });
   }
 });
 
@@ -263,7 +263,7 @@ router.get("/me/attending", anyAuth, ensureUserId, async (req, res) => {
 router.get("/me/assignable", anyAuth, ensureUserId, async (req, res) => {
   try {
     const me = await User.findById(req.user.id).select("_id following").lean();
-    if (!me) return res.status(404).json({ ok: false, message: "Usuario no encontrado" });
+    if (!me) return res.status(404).json({ error: "user_not_found", ok: false, message: "Usuario no encontrado" });
 
     const followingIds = (Array.isArray(me.following) ? me.following : [])
       .map(String)
@@ -299,7 +299,7 @@ router.get("/me/assignable", anyAuth, ensureUserId, async (req, res) => {
     });
   } catch (err) {
     console.error("[GET /users/me/assignable] error:", err);
-    return res.status(500).json({ ok: false, message: "Error obteniendo usuarios" });
+    return res.status(500).json({ error: "server_error", ok: false, message: "Error obteniendo usuarios" });
   }
 });
 
@@ -338,7 +338,7 @@ const onboardingLimiter = rateLimit({
 router.get("/username-available", anyAuth, ensureUserId, usernameCheckLimiter, async (req, res) => {
   try {
     const me = await sessionUser(req);
-    if (!me) return res.status(404).json({ message: "Usuario no encontrado" });
+    if (!me) return res.status(404).json({ error: "user_not_found", message: "Usuario no encontrado" });
 
     const isClub = me.role === "club";
     const raw = typeof req.query.u === "string" ? req.query.u : "";
@@ -406,7 +406,7 @@ router.post("/me/onboarding", anyAuth, ensureUserId, onboardingLimiter, async (r
   try {
     await rememberLanguageFromRequest(req, req.user.id); // Accept-Language, solo si cambia
     const me = await User.findById(req.user.id).lean();
-    if (!me) return res.status(404).json({ message: "Usuario no encontrado" });
+    if (!me) return res.status(404).json({ error: "user_not_found", message: "Usuario no encontrado" });
     if (me.role === "club") {
       return res.status(409).json({ error: "not_spectator", message: "Las cuentas de club no tienen alta de espectador" });
     }
@@ -518,7 +518,7 @@ router.get("/me", anyAuth, ensureUserId, async (req, res) => {
   try {
     await rememberLanguageFromRequest(req, req.user.id); // Accept-Language, solo si cambia
     const u = await User.findById(req.user.id).lean();
-    if (!u) return res.status(404).json({ message: "Usuario no encontrado" });
+    if (!u) return res.status(404).json({ error: "user_not_found", message: "Usuario no encontrado" });
 
     const avatarRaw = u.profilePicture || u.avatar || null;
 
@@ -549,7 +549,7 @@ router.get("/me", anyAuth, ensureUserId, async (req, res) => {
     });
   } catch (err) {
     console.error("[GET /api/users/me] error:", err);
-    return res.status(500).json({ message: "No se pudo obtener el usuario actual" });
+    return res.status(500).json({ error: "server_error", message: "No se pudo obtener el usuario actual" });
   }
 });
 
@@ -636,7 +636,7 @@ async function updateMeHandler(req, res) {
     // minúsculas). Todos: único sin distinguir mayúsculas (409 username_taken).
     if (typeof update.username !== "undefined") {
       const me = await User.findById(req.user.id).select("_id role username").lean();
-      if (!me) return res.status(404).json({ message: "Usuario no encontrado" });
+      if (!me) return res.status(404).json({ error: "user_not_found", message: "Usuario no encontrado" });
       const check = await checkUsernameChange(me, update.username);
       if (check.ok === false) return res.status(check.status).json(check.body);
       if (check.unchanged) delete update.username;
@@ -654,7 +654,7 @@ async function updateMeHandler(req, res) {
     const user = Object.keys(update).length
       ? await User.findByIdAndUpdate(req.user.id, { $set: update }, { new: true, runValidators: true }).lean()
       : await User.findById(req.user.id).lean();
-    if (!user) return res.status(404).json({ message: "Usuario no encontrado" });
+    if (!user) return res.status(404).json({ error: "user_not_found", message: "Usuario no encontrado" });
     if (wasPrivate && !user.isPrivate) await acceptPendingOnPublic(user._id);
     // Cuenta club con nombre nuevo: también el name de su Club (nunca el slug)
     if (nameBefore && nameBefore.entityName !== user.entityName) await syncOwnedClubName(nameBefore, user.entityName);
@@ -678,7 +678,7 @@ async function updateMeHandler(req, res) {
     });
   } catch (err) {
     console.error(`[${req.method} /api/users/me] error:`, err);
-    res.status(500).json({ message: "No se pudo actualizar el perfil" });
+    res.status(500).json({ error: "server_error", message: "No se pudo actualizar el perfil" });
   }
 }
 
@@ -798,17 +798,17 @@ function photoReactionsSummary(photo) {
 router.get('/:id/moments', optionalAnyAuth, async (req, res) => {
   try {
     const target = await resolveUserByAnyId(req.params.id);
-    if (!target) return res.status(404).json({ message: 'Usuario no encontrado' });
+    if (!target) return res.status(404).json({ error: "user_not_found", message: 'Usuario no encontrado' });
 
     // Sin sesión: 401. Con sesión: canSee(viewer, target, 'moments') o 403.
     const viewer = await resolveViewer(req);
-    if (!viewer) return res.status(401).json({ message: 'Usuario no autenticado' });
-    if (hiddenProfile(viewer, target)) return res.status(404).json({ message: 'Usuario no encontrado' });
+    if (!viewer) return res.status(401).json({ error: "unauthenticated", message: 'Usuario no autenticado' });
+    if (hiddenProfile(viewer, target)) return res.status(404).json({ error: "user_not_found", message: 'Usuario no encontrado' });
     const targetId = String(target._id);
     const isOwner = isSameUser(viewer, target);
 
     if (!canSee(viewer, target, 'moments')) {
-      return res.status(403).json({ message: 'Momentos privados' });
+      return res.status(403).json({ error: "moments_private", message: 'Momentos privados' });
     }
 
     const events = await Event.find({
@@ -889,7 +889,7 @@ router.get('/:id/moments', optionalAnyAuth, async (req, res) => {
     });
   } catch (err) {
     console.error('[GET /users/:id/moments]', err);
-    return res.status(500).json({ message: 'Error obteniendo momentos del usuario' });
+    return res.status(500).json({ error: "server_error", message: 'Error obteniendo momentos del usuario' });
   }
 });
 
@@ -901,7 +901,7 @@ router.get('/:id/moments', optionalAnyAuth, async (req, res) => {
 router.get('/:id/club-moments', optionalAnyAuth, async (req, res) => {
   try {
     const clubUser = await resolveUserByAnyId(req.params.id);
-    if (!clubUser) return res.status(404).json({ message: 'Club no encontrado' });
+    if (!clubUser) return res.status(404).json({ error: "club_not_found", message: 'Club no encontrado' });
 
     const clubId = String(clubUser._id);
 
@@ -996,7 +996,7 @@ router.get('/:id/club-moments', optionalAnyAuth, async (req, res) => {
     });
   } catch (err) {
     console.error('[GET /users/:id/club-moments]', err);
-    return res.status(500).json({ message: 'Error obteniendo momentos del club' });
+    return res.status(500).json({ error: "server_error", message: 'Error obteniendo momentos del club' });
   }
 });
 
@@ -1015,14 +1015,14 @@ router.get("/:id/attending", optionalAnyAuth, async (req, res) => {
     const user = await User.findOne(userKeyFilter(req.params.id))
       .select("_id firebaseUid isPrivate followers privacySettings attendancesVisibility suspendedAt")
       .lean();
-    if (!user) return res.status(404).json({ message: "Usuario no encontrado" });
+    if (!user) return res.status(404).json({ error: "user_not_found", message: "Usuario no encontrado" });
 
     // Sin sesión: 401. Con sesión: canSee(viewer, user, 'attendances') o 403.
     const viewer = await resolveViewer(req);
-    if (!viewer) return res.status(401).json({ message: "Usuario no autenticado" });
-    if (hiddenProfile(viewer, user)) return res.status(404).json({ message: "Usuario no encontrado" });
+    if (!viewer) return res.status(401).json({ error: "unauthenticated", message: "Usuario no autenticado" });
+    if (hiddenProfile(viewer, user)) return res.status(404).json({ error: "user_not_found", message: "Usuario no encontrado" });
     if (!canSee(viewer, user, "attendances")) {
-      return res.status(403).json({ message: "Asistencias privadas" });
+      return res.status(403).json({ error: "attendances_private", message: "Asistencias privadas" });
     }
 
     const events = await Event.find({ attendees: user._id })
@@ -1044,7 +1044,7 @@ router.get("/:id/attending", optionalAnyAuth, async (req, res) => {
     return res.json(out);
   } catch (err) {
     console.error("[GET /users/:id/attending]", err);
-    return res.status(500).json({ message: "Error obteniendo eventos asistidos" });
+    return res.status(500).json({ error: "server_error", message: "Error obteniendo eventos asistidos" });
   }
 });
 
@@ -1082,9 +1082,9 @@ router.get("/:id/events", optionalAnyAuth, async (req, res) => {
     const user = await User.findOne(userKeyFilter(req.params.id))
       .select("_id role firebaseUid email suspendedAt blockedUsers")
       .lean();
-    if (!user || user.role !== "club") return res.status(404).json({ message: "Usuario no encontrado" });
+    if (!user || user.role !== "club") return res.status(404).json({ error: "user_not_found", message: "Usuario no encontrado" });
     const viewer = await resolveViewer(req);
-    if (hiddenProfile(viewer, user)) return res.status(404).json({ message: "Usuario no encontrado" });
+    if (hiddenProfile(viewer, user)) return res.status(404).json({ error: "user_not_found", message: "Usuario no encontrado" });
 
     const limitRaw = parseInt(req.query.limit, 10);
     const limit = Number.isFinite(limitRaw)
@@ -1169,7 +1169,7 @@ router.get("/:id/events", optionalAnyAuth, async (req, res) => {
     return res.json({ items, nextCursor });
   } catch (err) {
     console.error("[GET /users/:id/events]", err);
-    return res.status(500).json({ message: "Error obteniendo los eventos" });
+    return res.status(500).json({ error: "server_error", message: "Error obteniendo los eventos" });
   }
 });
 
@@ -1186,13 +1186,13 @@ router.get("/:id", optionalAnyAuth, async (req, res) => {
       )
       .lean();
 
-    if (!user) return res.status(404).json({ message: "Usuario no encontrado" });
+    if (!user) return res.status(404).json({ error: "user_not_found", message: "Usuario no encontrado" });
 
     // Quien consulta (null sin sesión): los datos básicos se devuelven igual;
     // el contenido (asistencias, momentos) según canSee (utils/privacy.js).
     const viewer = await resolveViewer(req);
     // Bloqueo (cualquier dirección) o cuenta suspendida: como si no existiera
-    if (hiddenProfile(viewer, user)) return res.status(404).json({ message: "Usuario no encontrado" });
+    if (hiddenProfile(viewer, user)) return res.status(404).json({ error: "user_not_found", message: "Usuario no encontrado" });
     const isOwner = isSameUser(viewer, user);
 
     // Followers/Following: soporta dos esquemas comunes
@@ -1280,7 +1280,7 @@ router.get("/:id", optionalAnyAuth, async (req, res) => {
     });
   } catch (err) {
     console.error("[GET /users/:id]", err);
-    return res.status(500).json({ message: "Error interno" });
+    return res.status(500).json({ error: "server_error", message: "Error interno" });
   }
 });
 
@@ -1323,7 +1323,7 @@ router.get("/", anyAuth, ensureUserId, async (req, res) => {
     res.json(await findUsersForAvatars(req, idsRaw.split(",")));
   } catch (err) {
     console.error("[GET /users?ids]", err);
-    res.status(500).json({ message: "Error interno" });
+    res.status(500).json({ error: "server_error", message: "Error interno" });
   }
 });
 
@@ -1335,7 +1335,7 @@ router.post("/batch", anyAuth, ensureUserId, async (req, res) => {
     res.json(await findUsersForAvatars(req, ids));
   } catch (err) {
     console.error("[POST /users/batch]", err);
-    res.status(500).json({ message: "Error interno" });
+    res.status(500).json({ error: "server_error", message: "Error interno" });
   }
 });
 

@@ -39,7 +39,7 @@ exports.loginWithFacebook = async (req, res) => {
     res.redirect(`https://event-app-prod.vercel.app/?token=${token}`);
   } catch (error) {
     console.error("Error en login con Facebook:", error);
-    res.status(500).json({ message: "Error en autenticación con Facebook" });
+    res.status(500).json({ error: "server_error", message: "Error en autenticación con Facebook" });
   }
 };
 */
@@ -48,11 +48,11 @@ exports.loginWithFacebook = async (req, res) => {
 exports.getProfile = async (req, res) => {
   try {
     const user = await User.findById(req.user.id).select("-password");
-    if (!user) return res.status(404).json({ message: "Usuario no encontrado" });
+    if (!user) return res.status(404).json({ error: "user_not_found", message: "Usuario no encontrado" });
     res.json(user);
   } catch (error) {
     console.error("Error al obtener el perfil:", error);
-    res.status(500).json({ message: "Error en el servidor" });
+    res.status(500).json({ error: "server_error", message: "Error en el servidor" });
   }
 };
 
@@ -63,7 +63,7 @@ exports.updateUser = async (req, res) => {
     const { name, username, bio, profilePicture } = req.body;
 
     const user = await User.findById(id);
-    if (!user) return res.status(404).json({ message: "Usuario no encontrado" });
+    if (!user) return res.status(404).json({ error: "user_not_found", message: "Usuario no encontrado" });
 
     user.username = username || user.username;
     user.name = name || user.name;
@@ -74,7 +74,7 @@ exports.updateUser = async (req, res) => {
     res.json(updatedUser);
   } catch (error) {
     console.error("Error actualizando usuario:", error);
-    res.status(500).json({ message: "Error del servidor" });
+    res.status(500).json({ error: "server_error", message: "Error del servidor" });
   }
 };
 
@@ -89,14 +89,14 @@ exports.firebaseLogin = async (req, res) => {
         : null;
 
     const idToken = req.body?.idToken || headerToken;
-    if (!idToken) return res.status(400).json({ message: "Falta idToken" });
+    if (!idToken) return res.status(400).json({ error: "missing_id_token", message: "Falta idToken" });
 
     let decoded;
     try {
       decoded = await admin.auth().verifyIdToken(idToken);
     } catch (err) {
       console.error("[firebaseLogin] token no válido:", err?.message || err, "·", tokenLogContext(req, idToken));
-      return res.status(401).json({ message: "Token de Firebase no válido" });
+      return res.status(401).json({ error: "invalid_firebase_token", message: "Token de Firebase no válido" });
     }
 
     // Único punto de creación (models/User.js). Un fallo aquí es del servidor,

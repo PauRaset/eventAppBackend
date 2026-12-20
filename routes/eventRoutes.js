@@ -600,7 +600,7 @@ async function ensureUserId(req, res, next) {
   }
 
   // No hubo ni JWT ni Firebase
-  return res.status(401).json({ message: "Usuario no autenticado" });
+  return res.status(401).json({ error: "unauthenticated", message: "Usuario no autenticado" });
 }
 
 async function optionalUserId(req, res, next) {
@@ -2148,14 +2148,14 @@ async function attendeesHandler(req, res) {
     const id = req.params.id;
 
     if (!mongoose.isValidObjectId(id)) {
-      return res.status(400).json({ message: "ID de evento inválido" });
+      return res.status(400).json({ error: "invalid_event_id", message: "ID de evento inválido" });
     }
 
     const event = await Event.findById(id).select("_id attendees").lean();
-    if (!event) return res.status(404).json({ message: "Evento no encontrado" });
+    if (!event) return res.status(404).json({ error: "event_not_found", message: "Evento no encontrado" });
 
     const viewer = await resolveViewer(req);
-    if (!viewer) return res.status(401).json({ message: "Usuario no autenticado" });
+    if (!viewer) return res.status(401).json({ error: "unauthenticated", message: "Usuario no autenticado" });
 
     const ids = Array.isArray(event.attendees) ? event.attendees : [];
     // followers: solo si incluye a quien consulta ($elemMatch), no el array entero
@@ -2177,7 +2177,7 @@ async function attendeesHandler(req, res) {
     });
   } catch (err) {
     console.error("[GET /events/:id/attendees] error:", err);
-    res.status(500).json({ message: "Error obteniendo asistentes" });
+    res.status(500).json({ error: "server_error", message: "Error obteniendo asistentes" });
   }
 }
 
@@ -2196,7 +2196,7 @@ async function handleQrScanResolve(req, res, rawPayload, logTag) {
     const parsed = parseQrPayloadValue(rawPayload);
 
     if (!parsed || !parsed.qrToken) {
-      return res.status(400).json({ message: "QR inválido" });
+      return res.status(400).json({ error: "invalid_qr", message: "QR inválido" });
     }
 
     const query = { qrToken: parsed.qrToken };
@@ -2207,7 +2207,7 @@ async function handleQrScanResolve(req, res, rawPayload, logTag) {
     // +qrToken: buildQrResolveResponse lo usa para las URLs de subida
     const event = await Event.findOne(query).select("+qrToken").lean();
     if (!event) {
-      return res.status(404).json({ message: "Evento no encontrado para este QR" });
+      return res.status(404).json({ error: "event_not_found", message: "Evento no encontrado para este QR" });
     }
 
     // Sin el alta completa (ONBOARDING_ENFORCED=true) el escaneo se registra
@@ -2240,7 +2240,7 @@ async function handleQrScanResolve(req, res, rawPayload, logTag) {
     return res.json(body);
   } catch (e) {
     console.error(`[${logTag}] error:`, e);
-    return res.status(500).json({ message: "Error resolviendo QR" });
+    return res.status(500).json({ error: "server_error", message: "Error resolviendo QR" });
   }
 }
 
@@ -2262,7 +2262,7 @@ router.post("/scan/:token/photo", anyAuth, ensureUserId, requireOnboarding, uplo
     const parsed = parseQrPayloadValue(req.params.token);
 
     if (!parsed || !parsed.qrToken) {
-      return res.status(400).json({ message: "QR inválido" });
+      return res.status(400).json({ error: "invalid_qr", message: "QR inválido" });
     }
 
     const query = { qrToken: parsed.qrToken };
@@ -2272,7 +2272,7 @@ router.post("/scan/:token/photo", anyAuth, ensureUserId, requireOnboarding, uplo
 
     const event = await Event.findOne(query).select("_id").lean();
     if (!event) {
-      return res.status(404).json({ message: "Evento no encontrado para este QR" });
+      return res.status(404).json({ error: "event_not_found", message: "Evento no encontrado para este QR" });
     }
 
     req.params.id = String(event._id);
@@ -2280,7 +2280,7 @@ router.post("/scan/:token/photo", anyAuth, ensureUserId, requireOnboarding, uplo
     return postPhotosHandler(req, res, next);
   } catch (e) {
     console.error("[POST /events/scan/:token/photo] error:", e);
-    return res.status(500).json({ message: "Error subiendo foto desde QR" });
+    return res.status(500).json({ error: "server_error", message: "Error subiendo foto desde QR" });
   }
 });
 
@@ -2770,7 +2770,7 @@ router.get("/my-tickets/full", anyAuth, ensureUserId, async (req, res) => {
     return res.json(rows.map(({ _sortStart, _upcoming, ...rest }) => rest));
   } catch (err) {
     console.error("[GET /events/my-tickets/full] error:", err);
-    return res.status(500).json({ message: "Error obteniendo tus entradas" });
+    return res.status(500).json({ error: "server_error", message: "Error obteniendo tus entradas" });
   }
 });
 
@@ -2807,7 +2807,7 @@ function maskEmail(email) {
 router.post("/my-tickets/:orderId/resend-email", anyAuth, ensureUserId, resendEmailLimiter, async (req, res) => {
   try {
     const { orderId } = req.params;
-    const notFound = () => res.status(404).json({ ok: false, reason: "order_not_found", message: "Pedido no encontrado" });
+    const notFound = () => res.status(404).json({ error: "order_not_found", ok: false, reason: "order_not_found", message: "Pedido no encontrado" });
     if (!mongoose.isValidObjectId(orderId)) return notFound();
 
     const order = await Order.findById(orderId);
@@ -2823,10 +2823,10 @@ router.post("/my-tickets/:orderId/resend-email", anyAuth, ensureUserId, resendEm
     if (!isBuyer) return notFound();
 
     if (order.status !== "paid") {
-      return res.status(409).json({ ok: false, reason: "order_not_paid", message: "Este pedido no tiene entradas válidas" });
+      return res.status(409).json({ error: "order_not_paid", ok: false, reason: "order_not_paid", message: "Este pedido no tiene entradas válidas" });
     }
     const toEmail = typeof order.email === "string" ? order.email.trim() : "";
-    if (!toEmail) return res.status(400).json({ ok: false, reason: "no_email", message: "El pedido no tiene email" });
+    if (!toEmail) return res.status(400).json({ error: "no_email", ok: false, reason: "no_email", message: "El pedido no tiene email" });
 
     // 1 por orden cada 60 s (reclamado de forma atómica: dos toques a la vez = un email)
     const since = new Date(Date.now() - RESEND_EMAIL_COOLDOWN_MS);
@@ -2836,21 +2836,21 @@ router.post("/my-tickets/:orderId/resend-email", anyAuth, ensureUserId, resendEm
       { new: true }
     );
     if (!claimed) {
-      return res.status(429).json({ ok: false, reason: "rate_limited", message: "Espera un minuto antes de volver a pedirlo" });
+      return res.status(429).json({ error: "rate_limited", ok: false, reason: "rate_limited", message: "Espera un minuto antes de volver a pedirlo" });
     }
 
     const { resendOrderTicketsEmail } = require("../utils/ticketEmailRetry");
     const r = await resendOrderTicketsEmail(claimed, { logTag: "resend-email" });
     if (r.error === "no_tickets") {
-      return res.status(404).json({ ok: false, reason: "no_tickets", message: "El pedido no tiene entradas válidas" });
+      return res.status(404).json({ error: "no_tickets", ok: false, reason: "no_tickets", message: "El pedido no tiene entradas válidas" });
     }
     if (!r.sent) {
-      return res.status(502).json({ ok: false, reason: "email_failed", message: "No se pudo enviar el email. Inténtalo más tarde" });
+      return res.status(502).json({ error: "email_failed", ok: false, reason: "email_failed", message: "No se pudo enviar el email. Inténtalo más tarde" });
     }
     return res.json({ ok: true, sentTo: maskEmail(toEmail), tickets: r.tickets });
   } catch (err) {
     console.error("[POST /events/my-tickets/:orderId/resend-email] error:", err?.message || err);
-    return res.status(500).json({ ok: false, reason: "server_error", message: "Error reenviando el email" });
+    return res.status(500).json({ error: "server_error", ok: false, reason: "server_error", message: "Error reenviando el email" });
   }
 });
 
@@ -2867,13 +2867,13 @@ router.get("/my-tickets/:ticketId/qr", anyAuth, ensureUserId, async (req, res) =
 
     const { ticketId } = req.params;
     if (!mongoose.isValidObjectId(ticketId)) {
-      return res.status(400).json({ message: "ID de entrada inválido" });
+      return res.status(400).json({ error: "invalid_ticket_id", message: "ID de entrada inválido" });
     }
 
     const ticket = await Ticket.findById(ticketId)
       .select("_id serial status ownerUserId email assignedToUserId")
       .lean();
-    if (!ticket) return res.status(404).json({ message: "Entrada no encontrada" });
+    if (!ticket) return res.status(404).json({ error: "ticket_not_found", message: "Entrada no encontrada" });
 
     // ⚠️ (a) VISIBILIDAD: comprador o destinatario asignado, como /my-tickets/full.
     if (!canViewTicket(ticket, ticketOwnerFromRequest(req))) {
@@ -2881,7 +2881,7 @@ router.get("/my-tickets/:ticketId/qr", anyAuth, ensureUserId, async (req, res) =
         ticketId: String(ticket._id),
         userId: req.user?.id || null,
       });
-      return res.status(403).json({ message: "Esta entrada no es tuya" });
+      return res.status(403).json({ error: "not_ticket_owner", message: "Esta entrada no es tuya" });
     }
 
     if (ticket.status === "refunded") {
@@ -2892,7 +2892,7 @@ router.get("/my-tickets/:ticketId/qr", anyAuth, ensureUserId, async (req, res) =
     }
 
     if (!ticket.serial) {
-      return res.status(409).json({ message: "La entrada no tiene serial" });
+      return res.status(409).json({ error: "ticket_without_serial", message: "La entrada no tiene serial" });
     }
 
     const serial = ticket.serial;
@@ -2900,7 +2900,7 @@ router.get("/my-tickets/:ticketId/qr", anyAuth, ensureUserId, async (req, res) =
     return res.json({ serial, qrPayload });
   } catch (err) {
     console.error("[GET /events/my-tickets/:ticketId/qr] error:", err);
-    return res.status(500).json({ message: "Error generando el QR" });
+    return res.status(500).json({ error: "server_error", message: "Error generando el QR" });
   }
 });
 
@@ -3098,7 +3098,7 @@ router.post("/my-tickets/:ticketId/assign", anyAuth, ensureUserId, requireOnboar
     });
   } catch (err) {
     console.error("[POST /events/my-tickets/:ticketId/assign] error:", err);
-    return res.status(500).json({ message: "Error asignando la entrada" });
+    return res.status(500).json({ error: "server_error", message: "Error asignando la entrada" });
   }
 });
 
@@ -3136,7 +3136,7 @@ router.delete("/my-tickets/:ticketId/assign", anyAuth, ensureUserId, async (req,
     return res.json({ ok: true });
   } catch (err) {
     console.error("[DELETE /events/my-tickets/:ticketId/assign] error:", err);
-    return res.status(500).json({ message: "Error quitando la asignación" });
+    return res.status(500).json({ error: "server_error", message: "Error quitando la asignación" });
   }
 });
 
@@ -3348,7 +3348,7 @@ router.get("/:id/tiers", optionalUserId, async (req, res) => {
   try {
     const id = req.params.id;
     if (!mongoose.isValidObjectId(id)) {
-      return res.status(400).json({ message: "ID de evento inválido" });
+      return res.status(400).json({ error: "invalid_event_id", message: "ID de evento inválido" });
     }
 
     const event = await Event.findById(id)
@@ -3357,7 +3357,7 @@ router.get("/:id/tiers", optionalUserId, async (req, res) => {
       )
       .lean();
 
-    if (!event) return res.status(404).json({ message: "Evento no encontrado" });
+    if (!event) return res.status(404).json({ error: "event_not_found", message: "Evento no encontrado" });
 
     // Edad (M1): con sesión, si puede comprar cada tramo (y entrar al evento) en
     // la fecha del evento. true / false, o null si no tiene fecha de nacimiento.
@@ -3461,16 +3461,16 @@ router.get("/:id/tiers/admin", anyAuth, ensureUserId, async (req, res) => {
   try {
     const id = req.params.id;
     if (!mongoose.isValidObjectId(id)) {
-      return res.status(400).json({ message: "ID de evento inválido" });
+      return res.status(400).json({ error: "invalid_event_id", message: "ID de evento inválido" });
     }
 
     const event = await Event.findById(id)
       .select("_id createdBy price capacity ticketsSold ticketsReserved ticketTiers currency platformFeeEUR")
       .lean();
-    if (!event) return res.status(404).json({ message: "Evento no encontrado" });
+    if (!event) return res.status(404).json({ error: "event_not_found", message: "Evento no encontrado" });
 
     if (!event.createdBy || event.createdBy.toString() !== req.user.id) {
-      return res.status(403).json({ message: "No tienes permiso para ver este evento" });
+      return res.status(403).json({ error: "forbidden", message: "No tienes permiso para ver este evento" });
     }
 
     const feeCfg = await resolveFeeConfig({ event }); // mismo cálculo que payments.js
@@ -3542,14 +3542,14 @@ router.get("/:id/qr", anyAuth, ensureUserId, async (req, res) => {
 
     const { id } = req.params;
     if (!mongoose.isValidObjectId(id)) {
-      return res.status(400).json({ message: "ID de evento inválido" });
+      return res.status(400).json({ error: "invalid_event_id", message: "ID de evento inválido" });
     }
 
     const event = await Event.findById(id).select("+qrToken createdBy club clubId");
-    if (!event) return res.status(404).json({ message: "Evento no encontrado" });
+    if (!event) return res.status(404).json({ error: "event_not_found", message: "Evento no encontrado" });
 
     if (!(await canManageEvent(req, event))) {
-      return res.status(403).json({ message: "No tienes permiso para ver el QR de este evento" });
+      return res.status(403).json({ error: "forbidden", message: "No tienes permiso para ver el QR de este evento" });
     }
 
     // Backfill para eventos antiguos sin qrToken (aquí sí está cargado: no regenera uno existente)
@@ -3565,7 +3565,7 @@ router.get("/:id/qr", anyAuth, ensureUserId, async (req, res) => {
     });
   } catch (e) {
     console.error("[GET /events/:id/qr] error:", e);
-    return res.status(500).json({ message: "Error obteniendo el QR del evento" });
+    return res.status(500).json({ error: "server_error", message: "Error obteniendo el QR del evento" });
   }
 });
 
@@ -3582,14 +3582,14 @@ router.post("/:id/qr/rotate", anyAuth, ensureUserId, async (req, res) => {
 
     const { id } = req.params;
     if (!mongoose.isValidObjectId(id)) {
-      return res.status(400).json({ message: "ID de evento inválido" });
+      return res.status(400).json({ error: "invalid_event_id", message: "ID de evento inválido" });
     }
 
     const event = await Event.findById(id).select("+qrToken createdBy club clubId");
-    if (!event) return res.status(404).json({ message: "Evento no encontrado" });
+    if (!event) return res.status(404).json({ error: "event_not_found", message: "Evento no encontrado" });
 
     if (!(await canManageEvent(req, event))) {
-      return res.status(403).json({ message: "No tienes permiso para cambiar el QR de este evento" });
+      return res.status(403).json({ error: "forbidden", message: "No tienes permiso para cambiar el QR de este evento" });
     }
 
     event.qrToken = crypto.randomBytes(16).toString("hex");
@@ -3604,7 +3604,7 @@ router.post("/:id/qr/rotate", anyAuth, ensureUserId, async (req, res) => {
     });
   } catch (e) {
     console.error("[POST /events/:id/qr/rotate] error:", e);
-    return res.status(500).json({ message: "Error cambiando el QR del evento" });
+    return res.status(500).json({ error: "server_error", message: "Error cambiando el QR del evento" });
   }
 });
 
@@ -3614,7 +3614,7 @@ router.get("/:id", optionalUserId, async (req, res) => {
       "createdBy",
       "username phoneNumber profilePicture displayName"
     );
-    if (!event) return res.status(404).json({ message: "Evento no encontrado" });
+    if (!event) return res.status(404).json({ error: "event_not_found", message: "Evento no encontrado" });
 
     // ⚠️ Ruta PÚBLICA: sin qrToken ni qrPayload (secreto del QR del local).
     // El portal lo obtiene en GET /api/events/:id/qr (solo quien gestiona el evento).
@@ -3660,17 +3660,17 @@ router.get("/:id", optionalUserId, async (req, res) => {
 router.delete("/:id", anyAuth, ensureUserId, async (req, res) => {
   try {
     const event = await Event.findById(req.params.id);
-    if (!event) return res.status(404).json({ message: "Evento no encontrado" });
+    if (!event) return res.status(404).json({ error: "event_not_found", message: "Evento no encontrado" });
 
     if (event.createdBy.toString() !== req.user.id) {
-      return res.status(403).json({ message: "No tienes permiso para eliminar este evento" });
+      return res.status(403).json({ error: "forbidden", message: "No tienes permiso para eliminar este evento" });
     }
 
     await Event.findByIdAndDelete(req.params.id);
     res.json({ message: "Evento eliminado correctamente" });
   } catch (error) {
     console.error("Error al eliminar el evento:", error);
-    res.status(500).json({ message: "Error interno del servidor" });
+    res.status(500).json({ error: "server_error", message: "Error interno del servidor" });
   }
 });
 
@@ -3681,10 +3681,10 @@ async function getPhotosHandler(req, res) {
   try {
     const { id } = req.params;
     if (!mongoose.isValidObjectId(id)) {
-      return res.status(400).json({ message: "ID de evento inválido" });
+      return res.status(400).json({ error: "invalid_event_id", message: "ID de evento inválido" });
     }
     const event = await Event.findById(id).lean();
-    if (!event) return res.status(404).json({ message: "Evento no encontrado" });
+    if (!event) return res.status(404).json({ error: "event_not_found", message: "Evento no encontrado" });
 
     const photos = approvedOnly(event.photos)
       .map((p) => toPhotoTileAbs(req, p, req.user?.id || null))
@@ -3693,7 +3693,7 @@ async function getPhotosHandler(req, res) {
     return res.json({ photos });
   } catch (e) {
     console.error("[GET photos] error:", e);
-    return res.status(500).json({ message: "Error obteniendo fotos" });
+    return res.status(500).json({ error: "server_error", message: "Error obteniendo fotos" });
   }
 }
 
@@ -3712,18 +3712,18 @@ router.post(
       const reactionType = (req.body?.type || "").toString().trim();
 
       if (!mongoose.isValidObjectId(id)) {
-        return res.status(400).json({ message: "ID de evento inválido" });
+        return res.status(400).json({ error: "invalid_event_id", message: "ID de evento inválido" });
       }
 
       const allowed = ["hype", "love", "party", "energy"];
 
       if (!allowed.includes(reactionType)) {
-        return res.status(400).json({ message: "Reacción inválida" });
+        return res.status(400).json({ error: "invalid_reaction", message: "Reacción inválida" });
       }
 
       const event = await Event.findById(id);
       if (!event) {
-        return res.status(404).json({ message: "Evento no encontrado" });
+        return res.status(404).json({ error: "event_not_found", message: "Evento no encontrado" });
       }
 
       const idx = (event.photos || []).findIndex(
@@ -3735,7 +3735,7 @@ router.post(
       );
 
       if (idx === -1) {
-        return res.status(404).json({ message: "Foto no encontrada" });
+        return res.status(404).json({ error: "photo_not_found", message: "Foto no encontrada" });
       }
 
       const photo = event.photos[idx];
@@ -3791,7 +3791,7 @@ router.post(
       });
     } catch (e) {
       console.error("[POST /events/:id/photos/:photoId/react] error:", e);
-      return res.status(500).json({
+      return res.status(500).json({ error: "server_error",
         message: "Error reaccionando a la foto",
       });
     }
@@ -3812,20 +3812,20 @@ router.post(
       const { id, photoId } = req.params;
 
       if (!mongoose.isValidObjectId(id)) {
-        return res.status(400).json({ message: "ID de evento inválido" });
+        return res.status(400).json({ error: "invalid_event_id", message: "ID de evento inválido" });
       }
 
       let x = Number(req.body?.x);
       let y = Number(req.body?.y);
       if (!Number.isFinite(x) || !Number.isFinite(y)) {
-        return res.status(400).json({ message: "Coordenadas inválidas" });
+        return res.status(400).json({ error: "invalid_coordinates", message: "Coordenadas inválidas" });
       }
       x = Math.min(1, Math.max(0, x));
       y = Math.min(1, Math.max(0, y));
 
       const event = await Event.findById(id);
       if (!event) {
-        return res.status(404).json({ message: "Evento no encontrado" });
+        return res.status(404).json({ error: "event_not_found", message: "Evento no encontrado" });
       }
 
       const idx = (event.photos || []).findIndex(
@@ -3836,7 +3836,7 @@ router.post(
           !p.hiddenAt // oculta por moderación: no se puede reaccionar ni firmar
       );
       if (idx === -1) {
-        return res.status(404).json({ message: "Foto no encontrada" });
+        return res.status(404).json({ error: "photo_not_found", message: "Foto no encontrada" });
       }
 
       const photo = event.photos[idx];
@@ -3884,7 +3884,7 @@ router.post(
       });
     } catch (e) {
       console.error("[POST /events/:id/photos/:photoId/sign] error:", e);
-      return res.status(500).json({ message: "Error firmando la foto" });
+      return res.status(500).json({ error: "server_error", message: "Error firmando la foto" });
     }
   }
 );
@@ -3899,12 +3899,12 @@ router.delete(
       const { id, photoId } = req.params;
 
       if (!mongoose.isValidObjectId(id)) {
-        return res.status(400).json({ message: "ID de evento inválido" });
+        return res.status(400).json({ error: "invalid_event_id", message: "ID de evento inválido" });
       }
 
       const event = await Event.findById(id);
       if (!event) {
-        return res.status(404).json({ message: "Evento no encontrado" });
+        return res.status(404).json({ error: "event_not_found", message: "Evento no encontrado" });
       }
 
       const idx = (event.photos || []).findIndex(
@@ -3915,7 +3915,7 @@ router.delete(
           !p.hiddenAt // oculta por moderación: no se puede reaccionar ni firmar
       );
       if (idx === -1) {
-        return res.status(404).json({ message: "Foto no encontrada" });
+        return res.status(404).json({ error: "photo_not_found", message: "Foto no encontrada" });
       }
 
       const photo = event.photos[idx];
@@ -3941,7 +3941,7 @@ router.delete(
       });
     } catch (e) {
       console.error("[DELETE /events/:id/photos/:photoId/sign] error:", e);
-      return res.status(500).json({ message: "Error quitando la firma" });
+      return res.status(500).json({ error: "server_error", message: "Error quitando la firma" });
     }
   }
 );
@@ -3955,15 +3955,15 @@ router.get("/:id/photos/moderation", anyAuth, ensureUserId, async (req, res) => 
   try {
     const { id } = req.params;
     if (!mongoose.isValidObjectId(id)) {
-      return res.status(400).json({ message: "ID de evento inválido" });
+      return res.status(400).json({ error: "invalid_event_id", message: "ID de evento inválido" });
     }
 
     const event = await Event.findById(id).lean();
-    if (!event) return res.status(404).json({ message: "Evento no encontrado" });
+    if (!event) return res.status(404).json({ error: "event_not_found", message: "Evento no encontrado" });
 
     // Solo propietario puede moderar
     if (event.createdBy?.toString?.() !== req.user.id) {
-      return res.status(403).json({ message: "No tienes permiso para moderar fotos de este evento" });
+      return res.status(403).json({ error: "forbidden", message: "No tienes permiso para moderar fotos de este evento" });
     }
 
     const status = (req.query.status || "pending").toString();
@@ -4012,7 +4012,7 @@ router.get("/:id/photos/moderation", anyAuth, ensureUserId, async (req, res) => 
     return res.json({ eventId: id, status, photos: out, count: out.length });
   } catch (e) {
     console.error("[GET /events/:id/photos/moderation] error:", e);
-    return res.status(500).json({ message: "Error obteniendo fotos para moderación" });
+    return res.status(500).json({ error: "server_error", message: "Error obteniendo fotos para moderación" });
   }
 });
 
@@ -4021,18 +4021,18 @@ router.post("/:id/photos/:photoId/approve", anyAuth, ensureUserId, async (req, r
   try {
     const { id, photoId } = req.params;
     if (!mongoose.isValidObjectId(id)) {
-      return res.status(400).json({ message: "ID de evento inválido" });
+      return res.status(400).json({ error: "invalid_event_id", message: "ID de evento inválido" });
     }
 
     const event = await Event.findById(id);
-    if (!event) return res.status(404).json({ message: "Evento no encontrado" });
+    if (!event) return res.status(404).json({ error: "event_not_found", message: "Evento no encontrado" });
 
     if (event.createdBy?.toString?.() !== req.user.id) {
-      return res.status(403).json({ message: "No tienes permiso para moderar fotos de este evento" });
+      return res.status(403).json({ error: "forbidden", message: "No tienes permiso para moderar fotos de este evento" });
     }
 
     const idx = (event.photos || []).findIndex((p) => p && typeof p === "object" && String(p.photoId || "") === String(photoId));
-    if (idx === -1) return res.status(404).json({ message: "Foto no encontrada" });
+    if (idx === -1) return res.status(404).json({ error: "photo_not_found", message: "Foto no encontrada" });
 
     // Bloqueada por la moderación de la IA: el archivo ya se borró y la decisión
     // no se revierte. Rechazar o eliminar sí se puede; aprobar, no.
@@ -4090,7 +4090,7 @@ router.post("/:id/photos/:photoId/approve", anyAuth, ensureUserId, async (req, r
     });
   } catch (e) {
     console.error("[POST /events/:id/photos/:photoId/approve] error:", e);
-    return res.status(500).json({ message: "Error aprobando foto" });
+    return res.status(500).json({ error: "server_error", message: "Error aprobando foto" });
   }
 });
 
@@ -4099,18 +4099,18 @@ router.post("/:id/photos/:photoId/reject", anyAuth, ensureUserId, async (req, re
   try {
     const { id, photoId } = req.params;
     if (!mongoose.isValidObjectId(id)) {
-      return res.status(400).json({ message: "ID de evento inválido" });
+      return res.status(400).json({ error: "invalid_event_id", message: "ID de evento inválido" });
     }
 
     const event = await Event.findById(id);
-    if (!event) return res.status(404).json({ message: "Evento no encontrado" });
+    if (!event) return res.status(404).json({ error: "event_not_found", message: "Evento no encontrado" });
 
     if (event.createdBy?.toString?.() !== req.user.id) {
-      return res.status(403).json({ message: "No tienes permiso para moderar fotos de este evento" });
+      return res.status(403).json({ error: "forbidden", message: "No tienes permiso para moderar fotos de este evento" });
     }
 
     const idx = (event.photos || []).findIndex((p) => p && typeof p === "object" && String(p.photoId || "") === String(photoId));
-    if (idx === -1) return res.status(404).json({ message: "Foto no encontrada" });
+    if (idx === -1) return res.status(404).json({ error: "photo_not_found", message: "Foto no encontrada" });
 
     const note = (req.body?.reviewNote || "").toString();
     const validationMeta = extractPhotoValidationMeta(req.body || {});
@@ -4155,7 +4155,7 @@ router.post("/:id/photos/:photoId/reject", anyAuth, ensureUserId, async (req, re
     });
   } catch (e) {
     console.error("[POST /events/:id/photos/:photoId/reject] error:", e);
-    return res.status(500).json({ message: "Error rechazando foto" });
+    return res.status(500).json({ error: "server_error", message: "Error rechazando foto" });
   }
 });
 
@@ -4164,26 +4164,26 @@ router.get("/:id/photos/:photoId/file", anyAuth, ensureUserId, async (req, res) 
   try {
     const { id, photoId } = req.params;
     if (!mongoose.isValidObjectId(id)) {
-      return res.status(400).json({ message: "ID de evento inválido" });
+      return res.status(400).json({ error: "invalid_event_id", message: "ID de evento inválido" });
     }
 
     const event = await Event.findById(id).lean();
-    if (!event) return res.status(404).json({ message: "Evento no encontrado" });
+    if (!event) return res.status(404).json({ error: "event_not_found", message: "Evento no encontrado" });
 
     if (event.createdBy?.toString?.() !== req.user.id) {
-      return res.status(403).json({ message: "No tienes permiso para ver fotos de este evento" });
+      return res.status(403).json({ error: "forbidden", message: "No tienes permiso para ver fotos de este evento" });
     }
 
     const photo = (event.photos || []).find(
       (p) => p && typeof p === "object" && String(p.photoId || "") === String(photoId) && !p.hiddenAt
     );
     if (!photo) {
-      return res.status(404).json({ message: "Foto no encontrada" });
+      return res.status(404).json({ error: "photo_not_found", message: "Foto no encontrada" });
     }
 
     let raw = rawPhotoValue(photo);
     if (!raw) {
-      return res.status(404).json({ message: "Ruta de foto no disponible" });
+      return res.status(404).json({ error: "photo_not_found", message: "Ruta de foto no disponible" });
     }
 
     if (typeof raw !== "string") raw = String(raw);
@@ -4204,10 +4204,10 @@ router.get("/:id/photos/:photoId/file", anyAuth, ensureUserId, async (req, res) 
       const uploadsRoot = path.join(__dirname, "..", "uploads");
 
       if (!abs.startsWith(uploadsRoot)) {
-        return res.status(400).json({ message: "Ruta de foto inválida" });
+        return res.status(400).json({ error: "invalid_photo_path", message: "Ruta de foto inválida" });
       }
       if (!fs.existsSync(abs)) {
-        return res.status(404).json({ message: "Archivo no encontrado" });
+        return res.status(404).json({ error: "file_not_found", message: "Archivo no encontrado" });
       }
 
       return res.sendFile(abs);
@@ -4216,7 +4216,7 @@ router.get("/:id/photos/:photoId/file", anyAuth, ensureUserId, async (req, res) 
     // Caso 2: URL externa -> proxy server-side para evitar CORS en el frontend
     const upstream = await fetch(raw);
     if (!upstream.ok) {
-      return res.status(404).json({ message: "No se pudo obtener la foto remota" });
+      return res.status(404).json({ error: "photo_not_found", message: "No se pudo obtener la foto remota" });
     }
 
     const contentType = upstream.headers.get("content-type") || "application/octet-stream";
@@ -4228,7 +4228,7 @@ router.get("/:id/photos/:photoId/file", anyAuth, ensureUserId, async (req, res) 
     return res.send(buffer);
   } catch (e) {
     console.error("[GET /events/:id/photos/:photoId/file] error:", e);
-    return res.status(500).json({ message: "Error obteniendo la foto" });
+    return res.status(500).json({ error: "server_error", message: "Error obteniendo la foto" });
   }
 });
 
@@ -4241,17 +4241,17 @@ async function postPhotosHandler(req, res) {
   try {
     const { id } = req.params;
     if (!mongoose.isValidObjectId(id)) {
-      return res.status(400).json({ message: "ID de evento inválido" });
+      return res.status(400).json({ error: "invalid_event_id", message: "ID de evento inválido" });
     }
     const event = await Event.findById(id);
-    if (!event) return res.status(404).json({ message: "Evento no encontrado" });
+    if (!event) return res.status(404).json({ error: "event_not_found", message: "Evento no encontrado" });
 
     // Recoge archivos subidos, sin importar el nombre del campo
     const files = (req.files && Array.isArray(req.files) ? req.files : [])
       .concat(req.file ? [req.file] : []);
 
     if (!files.length) {
-      return res.status(400).json({ message: "No se recibieron archivos" });
+      return res.status(400).json({ error: "no_files", message: "No se recibieron archivos" });
     }
 
     // ---- Misión: la decide el SERVIDOR, no el cliente ----
@@ -4413,15 +4413,15 @@ router.delete("/:id/photos/:pid?", anyAuth, ensureUserId, async (req, res) => {
   try {
     const { id } = req.params;
     if (!mongoose.isValidObjectId(id)) {
-      return res.status(400).json({ message: "ID de evento inválido" });
+      return res.status(400).json({ error: "invalid_event_id", message: "ID de evento inválido" });
     }
 
     const event = await Event.findById(id);
-    if (!event) return res.status(404).json({ message: "Evento no encontrado" });
+    if (!event) return res.status(404).json({ error: "event_not_found", message: "Evento no encontrado" });
 
     // Solo el propietario puede borrar fotos
     if (event.createdBy?.toString() !== req.user.id) {
-      return res.status(403).json({ message: "No tienes permiso para borrar fotos de este evento" });
+      return res.status(403).json({ error: "forbidden", message: "No tienes permiso para borrar fotos de este evento" });
     }
 
     // Normalizar parámetros
@@ -4442,7 +4442,7 @@ router.delete("/:id/photos/:pid?", anyAuth, ensureUserId, async (req, res) => {
       // Por URL o photoId (soportar absoluta o relativa)
       const search = (pid && pid !== "undefined") ? pid : url;
       if (!search) {
-        return res.status(400).json({ message: "Debes proporcionar idx o url" });
+        return res.status(400).json({ error: "missing_photo_ref", message: "Debes proporcionar idx o url" });
       }
       const toRel = (v) => {
         if (!v) return "";
@@ -4465,7 +4465,7 @@ router.delete("/:id/photos/:pid?", anyAuth, ensureUserId, async (req, res) => {
         return cand === needle;
       });
       if (targetIndex === -1) {
-        return res.status(404).json({ message: "Foto no encontrada" });
+        return res.status(404).json({ error: "photo_not_found", message: "Foto no encontrada" });
       }
     }
 
@@ -4787,13 +4787,13 @@ router.post("/:id/attend", anyAuth, ensureUserId, requireOnboardingToAttend, asy
   try {
     // 1) Recuperar evento (solo lo que usan Firestore y la clave del club)
     if (!mongoose.isValidObjectId(eventId)) {
-      return res.status(400).json({ message: "ID de evento inválido" });
+      return res.status(400).json({ error: "invalid_event_id", message: "ID de evento inválido" });
     }
     // + tipo de acceso (accessTypeOf necesita precio, tandas y aforo para los eventos antiguos)
     const event = await Event.findById(eventId)
       .select("_id title date image createdBy clubId club accessType price ticketTiers capacity")
       .lean();
-    if (!event) return res.status(404).json({ message: "Evento no encontrado" });
+    if (!event) return res.status(404).json({ error: "event_not_found", message: "Evento no encontrado" });
 
     // 2) Usuario (Mongo id ya garantizado). attendees guarda ObjectId.
     const userId = req.user.id;
@@ -4833,7 +4833,7 @@ router.post("/:id/attend", anyAuth, ensureUserId, requireOnboardingToAttend, asy
 
     // Estado final real (para la respuesta, y para el caso de carrera entre a) y b))
     const after = await Event.findById(eventId).select("_id attendees").lean();
-    if (!after) return res.status(404).json({ message: "Evento no encontrado" });
+    if (!after) return res.status(404).json({ error: "event_not_found", message: "Evento no encontrado" });
     const attendees = Array.isArray(after.attendees) ? after.attendees : [];
     if (attendedNow === null) attendedNow = attendees.some((a) => String(a) === userId);
 
@@ -4958,15 +4958,15 @@ async function updateEventHandler(req, res) {
     const id = req.params.id;
 
     if (!mongoose.isValidObjectId(id)) {
-      return res.status(400).json({ message: "ID de evento inválido" });
+      return res.status(400).json({ error: "invalid_event_id", message: "ID de evento inválido" });
     }
 
     // 1) Buscar evento y verificar ownership
     const event = await Event.findById(id);
-    if (!event) return res.status(404).json({ message: "Evento no encontrado" });
+    if (!event) return res.status(404).json({ error: "event_not_found", message: "Evento no encontrado" });
 
     if (event.createdBy.toString() !== req.user.id) {
-      return res.status(403).json({ message: "No tienes permiso para editar este evento" });
+      return res.status(403).json({ error: "forbidden", message: "No tienes permiso para editar este evento" });
     }
 
     // 2) Construir update
@@ -5142,7 +5142,7 @@ async function updateEventHandler(req, res) {
       .lean();
 
     if (!updated) {
-      return res.status(409).json({
+      return res.status(409).json({ error: "event_sales_changed",
         message: "Las ventas de este evento han cambiado mientras editabas. Recarga y vuelve a guardar.",
       });
     }
@@ -5185,14 +5185,14 @@ router.post("/:id/image", anyAuth, ensureUserId, upload.single("image"), async (
     const id = req.params.id;
 
     if (!mongoose.isValidObjectId(id)) {
-      return res.status(400).json({ message: "ID de evento inválido" });
+      return res.status(400).json({ error: "invalid_event_id", message: "ID de evento inválido" });
     }
 
     const event = await Event.findById(id);
-    if (!event) return res.status(404).json({ message: "Evento no encontrado" });
+    if (!event) return res.status(404).json({ error: "event_not_found", message: "Evento no encontrado" });
 
     if (event.createdBy.toString() !== req.user.id) {
-      return res.status(403).json({ message: "No tienes permiso para cambiar la imagen" });
+      return res.status(403).json({ error: "forbidden", message: "No tienes permiso para cambiar la imagen" });
     }
 
     if (!req.file) {

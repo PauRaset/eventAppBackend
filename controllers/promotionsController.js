@@ -1366,7 +1366,7 @@ exports.getMyPromotions = async (req, res) => {
     const { mongoUser } = await getAuthUser(req);
 
     if (!mongoUser || !mongoUser._id) {
-      return res.status(401).json({ ok: false, error: 'Unauthorized: missing mongo user' });
+      return res.status(401).json({ ok: false, error: 'unauthorized', message: 'No autorizado' });
     }
 
     const docs = await UserClubPromotionProgress.find({ user: mongoUser._id })
@@ -1487,7 +1487,7 @@ exports.getMyPromotions = async (req, res) => {
     return res.json({ ok: true, promotions });
   } catch (e) {
     console.error('[promotions] getMyPromotions error:', e);
-    return res.status(500).json({ ok: false, error: 'Server error' });
+    return res.status(500).json({ ok: false, error: 'server_error', message: 'Error del servidor' });
   }
 };
 
@@ -1495,19 +1495,19 @@ exports.getClubLevelsForUser = async (req, res) => {
   try {
     const { clubId } = req.params;
     if (!isValidObjectId(clubId)) {
-      return res.status(400).json({ ok: false, error: 'Invalid clubId' });
+      return res.status(400).json({ ok: false, error: 'invalid_club_id', message: 'Club no válido' });
     }
 
     const { mongoUser } = await getAuthUser(req);
     if (!mongoUser || !mongoUser._id) {
-      return res.status(401).json({ ok: false, error: 'Unauthorized: missing mongo user' });
+      return res.status(401).json({ ok: false, error: 'unauthorized', message: 'No autorizado' });
     }
 
     const templates = await getTemplatesForClub(clubId);
     if (!templates.length) {
       return res.status(500).json({
         ok: false,
-        error: 'No templates found. Seed PromotionLevelTemplate first.',
+        error: 'promotions_not_configured', message: 'Este club aún no tiene promociones configuradas',
       });
     }
 
@@ -1557,7 +1557,7 @@ exports.getClubLevelsForUser = async (req, res) => {
     });
   } catch (e) {
     console.error('[promotions] getClubLevelsForUser error:', e);
-    return res.status(500).json({ ok: false, error: 'Server error' });
+    return res.status(500).json({ ok: false, error: 'server_error', message: 'Error del servidor' });
   }
 };
 
@@ -1565,12 +1565,12 @@ exports.createClaim = async (req, res) => {
   try {
     const { clubId } = req.params;
     if (!isValidObjectId(clubId)) {
-      return res.status(400).json({ ok: false, error: 'Invalid clubId' });
+      return res.status(400).json({ ok: false, error: 'invalid_club_id', message: 'Club no válido' });
     }
 
     const { mongoUser } = await getAuthUser(req);
     if (!mongoUser || !mongoUser._id) {
-      return res.status(401).json({ ok: false, error: 'Unauthorized: missing mongo user' });
+      return res.status(401).json({ ok: false, error: 'unauthorized', message: 'No autorizado' });
     }
 
     const {
@@ -1585,13 +1585,13 @@ exports.createClaim = async (req, res) => {
     if (!levelNumber || !missionKey || !missionType) {
       return res.status(400).json({
         ok: false,
-        error: 'Missing fields: levelNumber, missionKey, missionType',
+        error: 'missing_fields', message: 'Faltan datos',
       });
     }
 
     const templates = await getTemplatesForClub(clubId);
     if (!templates.length) {
-      return res.status(500).json({ ok: false, error: 'No templates found (seed first).' });
+      return res.status(500).json({ ok: false, error: 'promotions_not_configured', message: 'Este club aún no tiene promociones configuradas' });
     }
 
     const progress = await ensureProgressDoc({
@@ -1603,18 +1603,18 @@ exports.createClaim = async (req, res) => {
 
     const level = findLevel(progress, levelNumber);
     if (!level) {
-      return res.status(404).json({ ok: false, error: 'Level not found in progress' });
+      return res.status(404).json({ ok: false, error: 'level_not_found', message: 'Nivel no encontrado' });
     }
 
     const mission = findMission(level, missionKey);
     if (!mission) {
-      return res.status(404).json({ ok: false, error: 'Mission not found in progress' });
+      return res.status(404).json({ ok: false, error: 'mission_not_found', message: 'Misión no encontrada' });
     }
 
     if (!mission.requiresApproval) {
       return res.status(400).json({
         ok: false,
-        error: 'This mission does not require approval; it should be auto-completed.',
+        error: 'mission_auto_completed', message: 'Esta misión se completa sola, no hace falta enviar prueba',
       });
     }
 
@@ -1628,7 +1628,7 @@ exports.createClaim = async (req, res) => {
     }).lean();
 
     if (existing) {
-      return res.status(409).json({ ok: false, error: 'A pending claim already exists for this mission.' });
+      return res.status(409).json({ ok: false, error: 'claim_already_pending', message: 'Ya has enviado una prueba para esta misión y está pendiente de revisión' });
     }
 
     const claim = await PromotionClaim.create({
@@ -1661,7 +1661,7 @@ exports.createClaim = async (req, res) => {
     return res.status(201).json({ ok: true, claim });
   } catch (e) {
     console.error('[promotions] createClaim error:', e);
-    return res.status(500).json({ ok: false, error: 'Server error' });
+    return res.status(500).json({ ok: false, error: 'server_error', message: 'Error del servidor' });
   }
 };
 
@@ -1669,23 +1669,23 @@ exports.cancelClaim = async (req, res) => {
   try {
     const { claimId } = req.params;
     if (!isValidObjectId(claimId)) {
-      return res.status(400).json({ ok: false, error: 'Invalid claimId' });
+      return res.status(400).json({ ok: false, error: 'invalid_claim_id', message: 'Solicitud no válida' });
     }
 
     const { mongoUser } = await getAuthUser(req);
     if (!mongoUser || !mongoUser._id) {
-      return res.status(401).json({ ok: false, error: 'Unauthorized: missing mongo user' });
+      return res.status(401).json({ ok: false, error: 'unauthorized', message: 'No autorizado' });
     }
 
     const claim = await PromotionClaim.findById(claimId);
-    if (!claim) return res.status(404).json({ ok: false, error: 'Claim not found' });
+    if (!claim) return res.status(404).json({ ok: false, error: 'claim_not_found', message: 'Solicitud no encontrada' });
 
     if (claim.user.toString() !== mongoUser._id.toString()) {
-      return res.status(403).json({ ok: false, error: 'Forbidden' });
+      return res.status(403).json({ ok: false, error: 'forbidden', message: 'No tienes permiso' });
     }
 
     if (claim.status !== 'pending') {
-      return res.status(400).json({ ok: false, error: 'Only pending claims can be cancelled' });
+      return res.status(400).json({ ok: false, error: 'claim_not_pending', message: 'Solo se pueden cancelar las solicitudes pendientes' });
     }
 
     claim.status = 'cancelled';
@@ -1712,7 +1712,7 @@ exports.cancelClaim = async (req, res) => {
     return res.json({ ok: true, claim });
   } catch (e) {
     console.error('[promotions] cancelClaim error:', e);
-    return res.status(500).json({ ok: false, error: 'Server error' });
+    return res.status(500).json({ ok: false, error: 'server_error', message: 'Error del servidor' });
   }
 };
 
@@ -1964,17 +1964,17 @@ exports.redeemCurrentLevelReward = async (req, res) => {
   try {
     const { clubId } = req.params;
     if (!isValidObjectId(clubId)) {
-      return res.status(400).json({ ok: false, error: 'Invalid clubId' });
+      return res.status(400).json({ ok: false, error: 'invalid_club_id', message: 'Club no válido' });
     }
 
     const { mongoUser } = await getAuthUser(req);
     if (!mongoUser || !mongoUser._id) {
-      return res.status(401).json({ ok: false, error: 'Unauthorized: missing mongo user' });
+      return res.status(401).json({ ok: false, error: 'unauthorized', message: 'No autorizado' });
     }
 
     const templates = await getTemplatesForClub(clubId);
     if (!templates.length) {
-      return res.status(500).json({ ok: false, error: 'No templates found. Seed PromotionLevelTemplate first.' });
+      return res.status(500).json({ ok: false, error: 'promotions_not_configured', message: 'Este club aún no tiene promociones configuradas' });
     }
 
     let freshUserDoc = mongoUser;
@@ -1994,7 +1994,7 @@ exports.redeemCurrentLevelReward = async (req, res) => {
 
     const level = findLevel(progress, progress.currentLevel);
     if (!level) {
-      return res.status(404).json({ ok: false, error: 'Current level not found' });
+      return res.status(404).json({ ok: false, error: 'level_not_found', message: 'Nivel no encontrado' });
     }
 
     // Menores (M1): el premio de menores, el normal si el nivel es apto, o
@@ -2017,11 +2017,11 @@ exports.redeemCurrentLevelReward = async (req, res) => {
     // Progreso recalculado (no el guardado): un nivel sin misiones recién
     // alcanzado puede tener guardado 0 de cuando estaba bloqueado.
     if (computeLevelProgress(level) < 1 || !isLevelFullyCompleted(level)) {
-      return res.status(400).json({ ok: false, error: 'Current level is not completed yet' });
+      return res.status(400).json({ ok: false, error: 'level_not_completed', message: 'Todavía no has completado este nivel' });
     }
 
     if (level.rewardRedeemed === true) {
-      return res.status(409).json({ ok: false, error: 'Reward already redeemed for this level' });
+      return res.status(409).json({ ok: false, error: 'reward_already_redeemed', message: 'Ya has canjeado el premio de este nivel' });
     }
 
     // Se guarda qué premio se dio (el normal o el de menores) para el portal
@@ -2082,7 +2082,7 @@ exports.redeemCurrentLevelReward = async (req, res) => {
     });
   } catch (e) {
     console.error('[promotions] redeemCurrentLevelReward error:', e);
-    return res.status(500).json({ ok: false, error: 'Server error' });
+    return res.status(500).json({ ok: false, error: 'server_error', message: 'Error del servidor' });
   }
 };
 

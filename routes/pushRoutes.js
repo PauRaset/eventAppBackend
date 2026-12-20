@@ -38,7 +38,7 @@ async function requireUser(req, res, next) {
 
     const token = extractIdToken(req);
     if (!token) {
-      return res.status(401).json({ message: 'Token requerido' });
+      return res.status(401).json({ error: "missing_auth_token", message: 'Token requerido' });
     }
 
     let decoded;
@@ -46,7 +46,7 @@ async function requireUser(req, res, next) {
       decoded = await admin.auth().verifyIdToken(token);
     } catch (e) {
       console.error('[push requireUser] token no válido:', e?.message || e, '·', tokenLogContext(req, token));
-      return res.status(401).json({ message: 'Token inválido' });
+      return res.status(401).json({ error: "invalid_token", message: 'Token inválido' });
     }
 
     // Único punto de creación (models/User.js). Fallo de BD: 503, no 401.
@@ -78,7 +78,7 @@ router.post('/register', requireUser, async (req, res) => {
     const deviceName = (req.body?.deviceName || '').toString().trim();
 
     if (!token) {
-      return res.status(400).json({ message: 'FCM token requerido' });
+      return res.status(400).json({ error: "missing_push_token", message: 'FCM token requerido' });
     }
 
     const allowedPlatforms = ['ios', 'android', 'web', 'unknown'];
@@ -98,7 +98,7 @@ router.post('/register', requireUser, async (req, res) => {
     });
   } catch (e) {
     console.error('[POST /push/register] error:', e);
-    return res.status(500).json({ message: 'Error registrando dispositivo push' });
+    return res.status(500).json({ error: "server_error", message: 'Error registrando dispositivo push' });
   }
 });
 
@@ -110,7 +110,7 @@ router.delete('/register', requireUser, async (req, res) => {
       .trim();
 
     if (!token) {
-      return res.status(400).json({ message: 'FCM token requerido' });
+      return res.status(400).json({ error: "missing_push_token", message: 'FCM token requerido' });
     }
 
     const removed = await req.mongoUser.removeFcmToken(token);
@@ -121,7 +121,7 @@ router.delete('/register', requireUser, async (req, res) => {
     });
   } catch (e) {
     console.error('[DELETE /push/register] error:', e);
-    return res.status(500).json({ message: 'Error eliminando dispositivo push' });
+    return res.status(500).json({ error: "server_error", message: 'Error eliminando dispositivo push' });
   }
 });
 
@@ -148,7 +148,7 @@ router.get('/me', requireUser, async (req, res) => {
     });
   } catch (e) {
     console.error('[GET /push/me] error:', e);
-    return res.status(500).json({ message: 'Error cargando dispositivos push' });
+    return res.status(500).json({ error: "server_error", message: 'Error cargando dispositivos push' });
   }
 });
 

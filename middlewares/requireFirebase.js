@@ -23,14 +23,14 @@ function extractToken(req) {
 module.exports = async function requireFirebase(req, res, next) {
   try {
     const token = extractToken(req);
-    if (!token) return res.status(401).json({ message: 'Falta ID token' });
+    if (!token) return res.status(401).json({ error: "missing_auth_token", message: 'Falta ID token' });
 
     let decoded;
     try {
       decoded = await admin.auth().verifyIdToken(token);
     } catch (err) {
       console.error('Firebase verifyIdToken error:', err && err.message, '·', tokenLogContext(req, token));
-      return res.status(401).json({ message: 'Token inválido' });
+      return res.status(401).json({ error: "invalid_token", message: 'Token inválido' });
     }
 
     // 1) Mantén compatibilidad con tu código actual
@@ -82,7 +82,7 @@ function extractToken(req) {
 module.exports = async function requireFirebase(req, res, next) {
   try {
     const token = extractToken(req);
-    if (!token) return res.status(401).json({ message: 'Falta ID token' });
+    if (!token) return res.status(401).json({ error: "missing_auth_token", message: 'Falta ID token' });
 
     const decoded = await admin.auth().verifyIdToken(token);
 
@@ -96,6 +96,6 @@ module.exports = async function requireFirebase(req, res, next) {
     return next();
   } catch (err) {
     console.error('Firebase verifyIdToken error:', err && err.message);
-    return res.status(401).json({ message: 'Token inválido' });
+    return res.status(401).json({ error: "invalid_token", message: 'Token inválido' });
   }
 };*/
