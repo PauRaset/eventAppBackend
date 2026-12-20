@@ -1891,33 +1891,8 @@ router.get("/", optionalUserId, async (req, res) => {
     const events = await Event.find(visible).populate("createdBy", "username phoneNumber profilePicture displayName").lean();
     const viewerId = await resolveViewerId(req); // una sola consulta, para iAttend
 
-    const formattedEvents = events.map((event) => {
-      // normaliza fotos a objetos con url absoluta (manteniendo compatibilidad)
-      const photos = approvedOnly(event.photos)
-        .map((p) => toPhotoTileAbs(req, p, req.user?.id || null))
-        .filter(Boolean);
-
-      return {
-        // Sin el array attendees (privacidad, fase B): solo attendeesCount + iAttend
-        ...withoutAttendees(event),
-        ...attendanceInfo(event, viewerId), // attendeesCount + iAttend (false sin sesión)
-        imageUrl: absUrlFromUpload(req, event.image),
-        ...accessInfo(event), // accessType + requiresTicket (la app no interpreta precios)
-        ...ageInfo(event), // minAge (sin el campo = 18)
-        ...eventAvailability(event), // soldOut + spotsLeft (sin consultas extra)
-        ...publicGuestListField(event), // lista de promotores: solo la parte pública
-        photos,
-        createdBy: event.createdBy
-          ? {
-              ...sanitizePublicUser(event.createdBy), // username público, sin teléfono
-              profilePictureUrl: absUrlFromUpload(req, event.createdBy.profilePicture),
-            }
-          : null,
-        categories: Array.isArray(event.categories)
-          ? event.categories
-          : parseCategoriesMaybe(event.categories),
-      };
-    });
+    // Mismo objeto por evento que el resto de listados (formatEventCard)
+    const formattedEvents = events.map((event) => formatEventCard(req, event, viewerId));
 
     res.json(formattedEvents);
   } catch (error) {
@@ -1927,9 +1902,9 @@ router.get("/", optionalUserId, async (req, res) => {
 });
 
 /**
- * Tarjeta pública de un evento: el MISMO objeto que devuelve GET /api/events
- * por evento (misma composición de helpers). La usa la página pública del
- * promotor (routes/publicPromoterRoutes.js). `event`: documento lean con
+ * Tarjeta pública de un evento: el objeto por evento de GET /api/events y
+ * /search (que la usan), /home (nextPlan), /discover (tonight),
+ * /users/:id/events y la página pública del promotor. Una sola definición. `event`: documento lean con
  * createdBy populado ("username phoneNumber profilePicture displayName").
  * Privacidad: SIN el array `attendees` (ids de los asistentes; ni la web
  * /p/[slug] ni la app lo leen); en su lugar attendeesCount e iAttend
@@ -2002,32 +1977,7 @@ router.get("/search", optionalUserId, async (req, res) => {
       .lean();
     const viewerId = await resolveViewerId(req); // una sola consulta, para iAttend
 
-    const formattedEvents = events.map((event) => {
-      const photos = approvedOnly(event.photos)
-        .map((p) => toPhotoTileAbs(req, p, req.user?.id || null))
-        .filter(Boolean);
-
-      return {
-        // Sin el array attendees (privacidad, fase B): solo attendeesCount + iAttend
-        ...withoutAttendees(event),
-        ...attendanceInfo(event, viewerId), // attendeesCount + iAttend (false sin sesión)
-        imageUrl: absUrlFromUpload(req, event.image),
-        ...accessInfo(event), // accessType + requiresTicket (la app no interpreta precios)
-        ...ageInfo(event), // minAge (sin el campo = 18)
-        ...eventAvailability(event), // soldOut + spotsLeft (sin consultas extra)
-        ...publicGuestListField(event), // lista de promotores: solo la parte pública
-        photos,
-        createdBy: event.createdBy
-          ? {
-              ...sanitizePublicUser(event.createdBy), // username público, sin teléfono
-              profilePictureUrl: absUrlFromUpload(req, event.createdBy.profilePicture),
-            }
-          : null,
-        categories: Array.isArray(event.categories)
-          ? event.categories
-          : parseCategoriesMaybe(event.categories),
-      };
-    });
+    const formattedEvents = events.map((event) => formatEventCard(req, event, viewerId));
 
     return res.json(formattedEvents);
   } catch (error) {
