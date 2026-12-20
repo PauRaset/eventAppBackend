@@ -4,7 +4,6 @@
 // Accept-Language que manda la app, SOLO en /api/auth/firebase, /api/users/me
 // y /api/users/me/onboarding, y solo si cambia (una escritura condicional).
 // Nunca lanza: un fallo aquí no puede tumbar el login ni el perfil.
-const User = require('../models/User');
 
 const LANGUAGES = ['es', 'ca', 'en', 'fr'];
 const DEFAULT_LANGUAGE = 'es';
@@ -49,6 +48,7 @@ async function rememberLanguageFromRequest(req, userId) {
   try {
     const lang = parseAcceptLanguage(req && req.headers && req.headers['accept-language']);
     if (!lang || !userId) return null;
+    const User = require('../models/User'); // perezoso: utils/i18n usa este módulo sin la BD
     await User.updateOne({ _id: userId, language: { $ne: lang } }, { $set: { language: lang } });
     return lang;
   } catch (e) {
