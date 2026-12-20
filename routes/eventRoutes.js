@@ -1856,6 +1856,9 @@ router.get("/mine", anyAuth, ensureUserId, async (req, res) => {
       return {
         ...event,
         ...guestListSummaryOf(event), // solo eventos con lista: { enabled, signedUp, checkedIn }
+        // ¿Puede editarlo y borrarlo? El MISMO permiso de siempre de PUT/PATCH/
+        // DELETE /:id (createdBy === req.user.id). Informativo: no cambia permisos.
+        canEdit: String((event.createdBy && event.createdBy._id) || event.createdBy || "") === String(req.user.id),
         imageUrl: absUrlFromUpload(req, event.image),
         ...accessInfo(event), // accessType + requiresTicket (la app no interpreta precios)
         ...ageInfo(event), // minAge (sin el campo = 18)
