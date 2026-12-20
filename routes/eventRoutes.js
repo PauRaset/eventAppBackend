@@ -1406,11 +1406,13 @@ function pseudoReqFromBase(base) {
  * una decisión del club (salvo el bloqueo por moderación, que siempre actúa).
  * Nunca lanza: un fallo de la IA no bloquea a nadie ni pierde la foto.
  */
-async function runPhotoReview({ eventId, photoId, imagePath, isMissionPhoto, photoCriteria, photoCriteriaExclude, publicBase }) {
+async function runPhotoReview({ eventId, photoId, imagePath, isMissionPhoto, photoCriteria, photoCriteriaExclude, publicBase, uploaderId = null }) {
   let result = await reviewPhoto({
     imagePath,
     photoCriteria,
     photoCriteriaExclude,
+    // aiReasonUser en el idioma de quien sube la foto (sin idioma = es); aiReason, siempre en español
+    language: await languageForUser(uploaderId),
     logContext: { eventId: String(eventId), photoId },
   });
 
@@ -1421,12 +1423,14 @@ async function runPhotoReview({ eventId, photoId, imagePath, isMissionPhoto, pho
       ...result,
       status: "needs_review",
       reason: "La misión no tiene criterio de foto definido; la revisa el club.",
+      userReason: "",
     };
   }
 
   const ai = {
     "photos.$.aiStatus": result.status,
     "photos.$.aiReason": String(result.reason || "").slice(0, 500),
+    "photos.$.aiReasonUser": String(result.userReason || "").slice(0, 500),
     "photos.$.aiConfidence": result.confidence ?? null,
     "photos.$.aiCheckedAt": new Date(),
   };
@@ -4363,6 +4367,7 @@ async function postPhotosHandler(req, res) {
         photoCriteria: missionMeta.photoCriteria || "",
         photoCriteriaExclude: missionMeta.photoCriteriaExclude || "",
         publicBase: backendBase(req), // para URLs absolutas en las notificaciones
+        uploaderId: req.user?.id || null, // idioma de aiReasonUser
       });
     }
 
@@ -5250,6 +5255,7 @@ module.exports.syncPromotionAfterAttend = syncPromotionAfterAttend;
 module.exports.promotionClubKeyForEvent = promotionClubKeyForEvent;
 // Notificaciones (para tests): título/cuerpo en el idioma del destinatario
 module.exports.notificationHelpers = { createPhotoReactionNotification, createNewEventPhotoNotifications, notifyTicketAssigned };
+module.exports.runPhotoReview = runPhotoReview; // revisión con IA en segundo plano (para tests)
 module.exports.usableEmailForTickets = usableEmailForTickets;
 // Página pública del promotor (routes/publicPromoterRoutes.js)
 module.exports.formatEventCard = formatEventCard;

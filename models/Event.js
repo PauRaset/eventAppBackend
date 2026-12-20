@@ -54,6 +54,7 @@ const eventPhotoSchema = new mongoose.Schema(
       default: "not_run",
     },
     aiReason: { type: String, default: "" },        // por qué, legible
+    aiReasonUser: { type: String, default: "" },    // el mismo motivo para quien la subió, en su idioma (aiReason: español, para el club)
     aiConfidence: { type: Number, default: null },  // 0..1
     aiCheckedAt: { type: Date, default: null },
 
