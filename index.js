@@ -308,6 +308,18 @@ app.use((err, _req, res, next) => {
   }
   return next(err);
 });
+// Cuerpo demasiado grande (express.json / urlencoded y el raw del webhook de
+// Stripe, que va montado antes y también acaba aquí): solo se registra de dónde
+// viene (método, ruta sin query, content-length y familia de cliente; nunca el
+// cuerpo ni cabeceras con datos) y se deja la MISMA respuesta 413 de siempre.
+app.use((err, req, _res, next) => {
+  if (err && err.type === 'entity.too.large') {
+    const { routeOf, clientKind } = require('./utils/tokenLog');
+    const len = Number(req.headers['content-length']);
+    console.warn(`[body] demasiado grande · ruta=${routeOf(req)} content-length=${Number.isFinite(len) ? len : '?'} cliente=${clientKind(req)}`);
+  }
+  return next(err);
+});
 app.use("/uploads", express.static(path.join(__dirname, "uploads")));
 
 // ===== MongoDB =====
