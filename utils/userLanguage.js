@@ -57,4 +57,18 @@ async function rememberLanguageFromRequest(req, userId) {
   }
 }
 
-module.exports = { LANGUAGES, DEFAULT_LANGUAGE, normalizeLanguage, languageOf, parseAcceptLanguage, rememberLanguageFromRequest };
+/**
+ * Idioma de una orden (email de entradas, PDF, reintentos y reenvío): el del
+ * perfil del comprador; si no tiene, el primero admitido de Accept-Language;
+ * si tampoco, undefined (la orden se queda sin idioma = español). Nunca lanza.
+ */
+function orderLanguage({ user = null, req = null, acceptLanguage } = {}) {
+  try {
+    const header = acceptLanguage !== undefined ? acceptLanguage : req && req.headers && req.headers['accept-language'];
+    return normalizeLanguage(user && user.language) || parseAcceptLanguage(header) || undefined;
+  } catch (_) {
+    return undefined;
+  }
+}
+
+module.exports = { LANGUAGES, DEFAULT_LANGUAGE, normalizeLanguage, languageOf, parseAcceptLanguage, rememberLanguageFromRequest, orderLanguage };

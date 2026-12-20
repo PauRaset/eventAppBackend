@@ -236,6 +236,9 @@ async function sendOrderTicketsEmail({
         ticketTheme,
         buyerName: '',
         orderId: String(order._id), // solo para los logs de sendTicketEmail
+        // Idioma de la orden (Order.language; sin él, español): también en el
+        // reintento automático y en el reenvío, que pasan por aquí con la orden
+        language: order.language || undefined,
       },
       { logTag, attempts }
     );

@@ -123,6 +123,11 @@ const OrderSchema = new mongoose.Schema(
     // Marca de emisión de tickets, para idempotencia del webhook
     ticketsIssuedAt:   { type: Date,    default: null },
 
+    /* -------- Idioma (i18n) -------- */
+    // Idioma del comprador al crear la orden (utils/userLanguage.orderLanguage):
+    // email de entradas, PDF, reintentos y reenvío. Sin valor = español.
+    language:     { type: String, enum: ['es', 'ca', 'en', 'fr'] },
+
     /* -------- Atribución (shares) -------- */
     refCode:      { type: String, default: null, index: true },
     refUserId:    { type: String, default: null, index: true },

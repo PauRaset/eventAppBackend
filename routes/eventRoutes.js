@@ -25,6 +25,7 @@ const User = require("../models/User");
 const Notification = require("../models/Notification");
 const { sendPushNotificationToUser } = require("../utils/sendPushNotification");
 const { notificationText, languageForUser, languagesForUsers } = require("../utils/notificationText");
+const { orderLanguage } = require("../utils/userLanguage"); // idioma de la orden
 const { geocodeAddress, applyGeo, buildAddress } = require("../utils/geocode");
 const { sanitizeTiers, validateTierChanges, syncEventPrice } = require("../utils/tiers");
 const { accessInfo, accessTypeOf, validateAccessType, deriveAccessType } = require("../utils/accessType");
@@ -4664,7 +4665,7 @@ router.post("/:id/reserve", anyAuth, ensureUserId, requireOnboarding, requireEve
       return res.status(400).json({ error: "event_ended", message: "Este evento ya ha terminado" });
     }
 
-    const user = await User.findById(req.user.id).select("_id email firebaseUid").lean();
+    const user = await User.findById(req.user.id).select("_id email firebaseUid language").lean();
     if (!user) return res.status(401).json({ error: "unauthorized", message: "Usuario no encontrado" });
     const userId = String(user._id);
     const ids = [userId, user.firebaseUid].filter(Boolean).map(String);
@@ -4688,6 +4689,8 @@ router.post("/:id/reserve", anyAuth, ensureUserId, requireOnboarding, requireEve
       order = await Order.create({
         freeReservation: true,
         userId,
+        // Idioma del email de entradas (perfil o Accept-Language; sin él, español)
+        ...(orderLanguage({ user, req }) ? { language: orderLanguage({ user, req }) } : {}),
         eventId: String(event._id),
         clubId: event.club ? String(event.club) : event.clubId || null,
         qty: 1,

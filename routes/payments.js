@@ -16,6 +16,7 @@ const { checkGuestList, reserveListQuota, MIN_LIST_PRICE_CENTS } = require('../u
 // Compra web sin cuenta (M1): casilla "Declaro tener <N> años o más"
 const { tierMinAge, findTier } = require('../utils/eventAge');
 const { onboardingMode } = require('../utils/onboarding');
+const { orderLanguage } = require('../utils/userLanguage'); // idioma de la orden (email de entradas)
 
 // Respuesta para eventos gratuitos en las rutas de compra (Stripe no admite 0 €).
 //  free_limited: la plaza se reserva gratis desde la app (POST /api/events/:id/reserve) -> 400
@@ -966,6 +967,8 @@ async function startDirectCheckout(req, res) {
         userId: null,
         eventId,
         clubId,
+        // Idioma del email de entradas: el del navegador (compra sin cuenta)
+        ...(orderLanguage({ req }) ? { language: orderLanguage({ req }) } : {}),
         qty,
         amountEUR: unit * qty,
         currency: 'eur',
@@ -1160,12 +1163,13 @@ async function resolveAppUser(req, res, next) {
         req.firebaseUser.phone_number || req.firebaseUser.phone || null
       );
     } else if (req.user && req.user.id) {
-      user = await User.findById(req.user.id).select('_id email').lean();
+      user = await User.findById(req.user.id).select('_id email language').lean();
     }
     if (!user) return res.status(401).json({ error: 'unauthorized', message: 'Usuario no autenticado' });
 
     req.user = { id: String(user._id) };
     req.appUserEmail = user.email || null;
+    req.appUserLanguage = user.language || null; // idioma de la orden (utils/userLanguage.orderLanguage)
     return next();
   } catch (err) {
     // El token ya es válido: un fallo aquí es del servidor (503, no 401)
@@ -1363,7 +1367,7 @@ async function listCheckout(req, res, body, eventId) {
   }
 
   const user = await User.findById(req.user.id)
-    .select('_id email firebaseUid username displayName entityName entName phoneNumber')
+    .select('_id email firebaseUid username displayName entityName entName phoneNumber language')
     .lean();
   if (!user) return res.status(401).json({ error: 'unauthorized', message: 'Usuario no autenticado' });
 
@@ -1427,6 +1431,7 @@ async function listCheckout(req, res, body, eventId) {
       promoterCode: promoter.code,
       buyerName: publicDisplayName(user),
       freeReservation: false,
+      ...(orderLanguage({ user, req }) ? { language: orderLanguage({ user, req }) } : {}),
       userId: String(user._id),
       email,
       eventId: String(event._id),
@@ -1750,6 +1755,9 @@ router.post('/checkout', anyAuthMw, resolveAppUser, requireOnboarding, checkoutL
       order = await Order.create({
         userId: req.user.id,
         email,
+        ...(orderLanguage({ user: { language: req.appUserLanguage }, req })
+          ? { language: orderLanguage({ user: { language: req.appUserLanguage }, req }) }
+          : {}),
         eventId: String(event._id),
         clubId,
         qty,

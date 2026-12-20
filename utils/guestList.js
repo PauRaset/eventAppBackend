@@ -31,6 +31,7 @@ const { resolveFeeConfig, computeFeeCents, eurToCents } = require('./platformFee
 const { issueTicketsForOrder, sendOrderTicketsEmail } = require('./ticketIssuing');
 const { publicDisplayName } = require('./publicName');
 const { eventMinAge } = require('./eventAge');
+const { orderLanguage } = require('./userLanguage');
 
 const HEX24 = /^[a-fA-F0-9]{24}$/;
 // Sin endAt, un evento termina 12 h después de empezar (como /reserve y el check-in)
@@ -379,9 +380,9 @@ async function reserveListQuota({ event, promoter, promoterCap, eventCapacity = 
  *  2. Order de lista (paid, 0 €); el índice único para la segunda petición
  *  3. entrada con QR (issueTicketsForOrder) y email en segundo plano
  */
-async function joinGuestList({ eventId, userId, rawCode }) {
+async function joinGuestList({ eventId, userId, rawCode, acceptLanguage }) {
   const user = await User.findById(userId)
-    .select('_id email firebaseUid username displayName entityName entName phoneNumber')
+    .select('_id email firebaseUid username displayName entityName entName phoneNumber language')
     .lean();
   if (!user) return fail(401, 'unauthorized', 'Usuario no encontrado');
 
@@ -405,6 +406,8 @@ async function joinGuestList({ eventId, userId, rawCode }) {
       promoterCode: promoter.code,
       freeReservation: false,
       userId: String(user._id),
+      // Idioma del email de entradas (perfil o Accept-Language; sin él, español)
+      ...(orderLanguage({ user, acceptLanguage }) ? { language: orderLanguage({ user, acceptLanguage }) } : {}),
       // Nombre para el portero en el check-in: nombre visible o @usuario,
       // nunca uno sacado del teléfono (publicDisplayName)
       buyerName: publicDisplayName(user),
