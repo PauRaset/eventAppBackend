@@ -1285,6 +1285,32 @@ function applyRewardView(ctx, out) {
   return out;
 }
 
+/**
+ * ¿Se puede canjear YA el premio de este nivel? En CUALQUIER nivel, no solo el
+ * actual: completado y sin canjear. El actual, como siempre (progreso >= 1); los
+ * demás, con todas sus misiones cumplidas. Después, applyRewardView lo quita si
+ * para un menor no hay premio o el nivel se cerró sin premio.
+ * (Con las reglas de hoy un adulto con un premio pendiente se queda en ese nivel
+ * hasta canjearlo, así que en la práctica es el actual; esto lo garantiza siempre.)
+ */
+function canRedeemLevel(level, currentLevel) {
+  if (!level || level.rewardRedeemed === true) return false;
+  if (Number(level.levelNumber || 0) === Number(currentLevel || 0)) return Number(level.progress || 0) >= 1;
+  return isLevelFullyCompleted(level);
+}
+
+/** Premios pendientes de canjear de TODOS los niveles (salida ya construida con applyRewardView). */
+function pendingRewardsOf(levelsOut) {
+  return (levelsOut || [])
+    .filter((l) => l && l.canRedeemReward === true)
+    .map((l) => ({
+      levelNumber: Number(l.levelNumber),
+      levelTitle: l.title || '',
+      reward: l.reward || null,
+      isMinorReward: l.isMinorReward === true,
+    }));
+}
+
 /** Marca el premio del nivel como dado: 'standard' | 'minor' | 'none'. */
 function markRewardGiven(level, kind, title) {
   level.rewardRedeemed = true;
@@ -1425,6 +1451,48 @@ exports.getMyPromotions = async (req, res) => {
         ? (rewardForMinor(ageCtx.byLevel.get(Number(doc.currentLevel || 1)), { title: doc.currentRewardTitle }).reward?.title || '')
         : doc.currentRewardTitle;
 
+      const levelsOut = Array.isArray(doc.levels)
+        ? doc.levels.map((level) => applyRewardView(ageCtx, {
+            levelNumber: Number(level.levelNumber || 1),
+            order: Number(level.order || level.levelNumber || 1),
+            title: level.title || `Nivel ${level.levelNumber || 1}`,
+            description: level.description || '',
+            difficulty: level.difficulty || 'medium',
+            status: level.status || 'locked',
+            active: level.active !== false,
+            visibleInApp: level.visibleInApp !== false,
+            progress: Number(level.progress || 0),
+            reward: level.reward || null,
+            rewardRedeemed: level.rewardRedeemed === true,
+            rewardRedeemedAt: level.rewardRedeemedAt || null,
+            // Qué premio se dio (M1): 'standard' | 'minor' | 'none' | null
+            rewardGiven: level.rewardGiven || null,
+            rewardGivenTitle: level.rewardGivenTitle || '',
+            canRedeemReward: canRedeemLevel(level, doc.currentLevel),
+            missions: Array.isArray(level.missions)
+              ? level.missions
+                  .map((mission) => ({
+                    missionKey: mission.missionKey || '',
+                    type: mission.type || '',
+                    title: mission.title || '',
+                    description: mission.description || '',
+                    target: Number(mission.target || 1),
+                    current: Number(mission.current || 0),
+                    unit: mission.unit || '',
+                    status: mission.status || 'locked',
+                    requiresApproval: !!mission.requiresApproval,
+                    validationType:
+                      mission.validationType ||
+                      (mission.requiresApproval ? 'manual' : 'automatic'),
+                    order: Number(mission.order || 0),
+                    active: mission.active !== false,
+                    claimId: mission.claimId || null,
+                  }))
+                  .sort((a, b) => a.order - b.order)
+              : [],
+          }))
+        : [];
+
       promotions.push({
         id: doc._id.toString(),
         clubId: clubId || null,
@@ -1445,50 +1513,9 @@ exports.getMyPromotions = async (req, res) => {
 
         pendingClaimsCount: Number(doc.pendingClaimsCount || 0),
 
-        levels: Array.isArray(doc.levels)
-          ? doc.levels.map((level) => applyRewardView(ageCtx, {
-              levelNumber: Number(level.levelNumber || 1),
-              order: Number(level.order || level.levelNumber || 1),
-              title: level.title || `Nivel ${level.levelNumber || 1}`,
-              description: level.description || '',
-              difficulty: level.difficulty || 'medium',
-              status: level.status || 'locked',
-              active: level.active !== false,
-              visibleInApp: level.visibleInApp !== false,
-              progress: Number(level.progress || 0),
-              reward: level.reward || null,
-              rewardRedeemed: level.rewardRedeemed === true,
-              rewardRedeemedAt: level.rewardRedeemedAt || null,
-              // Qué premio se dio (M1): 'standard' | 'minor' | 'none' | null
-              rewardGiven: level.rewardGiven || null,
-              rewardGivenTitle: level.rewardGivenTitle || '',
-              canRedeemReward:
-                Number(level.levelNumber || 0) === Number(doc.currentLevel || 0) &&
-                Number(level.progress || 0) >= 1 &&
-                level.rewardRedeemed !== true,
-              missions: Array.isArray(level.missions)
-                ? level.missions
-                    .map((mission) => ({
-                      missionKey: mission.missionKey || '',
-                      type: mission.type || '',
-                      title: mission.title || '',
-                      description: mission.description || '',
-                      target: Number(mission.target || 1),
-                      current: Number(mission.current || 0),
-                      unit: mission.unit || '',
-                      status: mission.status || 'locked',
-                      requiresApproval: !!mission.requiresApproval,
-                      validationType:
-                        mission.validationType ||
-                        (mission.requiresApproval ? 'manual' : 'automatic'),
-                      order: Number(mission.order || 0),
-                      active: mission.active !== false,
-                      claimId: mission.claimId || null,
-                    }))
-                    .sort((a, b) => a.order - b.order)
-                : [],
-            }))
-          : [],
+        levels: levelsOut,
+        // Premios completados y sin canjear de TODOS los niveles: [{ levelNumber, levelTitle, reward, isMinorReward }]
+        pendingRewards: pendingRewardsOf(levelsOut),
       });
     }
 
@@ -1545,23 +1572,23 @@ exports.getClubLevelsForUser = async (req, res) => {
       progress = (await closeLevelsWithoutMinorReward(ageCtx, progress, mongoUser._id, clubId)).progress;
     }
 
+    const levelsOut = Array.isArray(progress.levels)
+      ? progress.levels.map((level) => applyRewardView(ageCtx, {
+          ...level.toObject(),
+          rewardRedeemed: level.rewardRedeemed === true,
+          rewardRedeemedAt: level.rewardRedeemedAt || null,
+          canRedeemReward: canRedeemLevel(level, progress.currentLevel),
+        }))
+      : [];
+
     return res.json({
       ok: true,
       clubId,
       currentLevel: progress.currentLevel,
       currentProgress: progress.currentProgress,
       pendingClaimsCount: progress.pendingClaimsCount || 0,
-      levels: Array.isArray(progress.levels)
-        ? progress.levels.map((level) => applyRewardView(ageCtx, {
-            ...level.toObject(),
-            rewardRedeemed: level.rewardRedeemed === true,
-            rewardRedeemedAt: level.rewardRedeemedAt || null,
-            canRedeemReward:
-              Number(level.levelNumber || 0) === Number(progress.currentLevel || 0) &&
-              Number(level.progress || 0) >= 1 &&
-              level.rewardRedeemed !== true,
-          }))
-        : [],
+      levels: levelsOut,
+      pendingRewards: pendingRewardsOf(levelsOut), // premios sin canjear de todos los niveles
     });
   } catch (e) {
     console.error('[promotions] getClubLevelsForUser error:', e);
@@ -1967,6 +1994,19 @@ exports.rejectClaim = async (req, res) => {
   }
 };
 
+/** levels (vista del usuario) y pendingRewards de la respuesta del canje. */
+function redeemLevelsView(ageCtx, view) {
+  const levels = Array.isArray(view.levels)
+    ? view.levels.map((entry) => applyRewardView(ageCtx, {
+        ...entry.toObject(),
+        rewardRedeemed: entry.rewardRedeemed === true,
+        rewardRedeemedAt: entry.rewardRedeemedAt || null,
+        canRedeemReward: canRedeemLevel(entry, view.currentLevel),
+      }))
+    : [];
+  return { levels, pendingRewards: pendingRewardsOf(levels) };
+}
+
 exports.redeemCurrentLevelReward = async (req, res) => {
   try {
     const { clubId } = req.params;
@@ -2073,17 +2113,7 @@ exports.redeemCurrentLevelReward = async (req, res) => {
       // Premio dado (M1): 'standard' (el normal) o 'minor' (el de menores)
       rewardGiven: level.rewardGiven,
       rewardGivenTitle: level.rewardGivenTitle,
-      levels: Array.isArray(view.levels)
-        ? view.levels.map((entry) => applyRewardView(ageCtx, {
-            ...entry.toObject(),
-            rewardRedeemed: entry.rewardRedeemed === true,
-            rewardRedeemedAt: entry.rewardRedeemedAt || null,
-            canRedeemReward:
-              Number(entry.levelNumber || 0) === Number(view.currentLevel || 0) &&
-              Number(entry.progress || 0) >= 1 &&
-              entry.rewardRedeemed !== true,
-          }))
-        : [],
+      ...redeemLevelsView(ageCtx, view),
     });
   } catch (e) {
     console.error('[promotions] redeemCurrentLevelReward error:', e);
