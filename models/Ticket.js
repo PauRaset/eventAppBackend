@@ -41,7 +41,19 @@ const TicketSchema = new mongoose.Schema({
   // Lista de promotores (models/Promoter.js). 'general' = entrada normal.
   channel:      { type: String, enum: ['general', 'list'], default: 'general' },
   promoterId:   { type: mongoose.Schema.Types.ObjectId, ref: 'Promoter', default: null, index: true },
-  promoterCode: { type: String, default: null }
+  promoterCode: { type: String, default: null },
+  // Entrada de lista admitida después de guestList.entryUntil (check-in con
+  // allowLate): quién la dejó pasar y cuándo. Sin default: solo lo tienen esas.
+  lateAdmitted:   { type: Boolean },
+  lateAdmittedAt: { type: Date },
+  lateAdmittedBy: {
+    type: new mongoose.Schema({
+      type: { $type: String, enum: ['door', 'key', 'club'] },
+      staffId: { $type: mongoose.Schema.Types.ObjectId, ref: 'DoorStaff' },
+      name: { $type: String },
+    }, { _id: false, typeKey: '$type' }),
+    default: undefined,
+  },
 }, { timestamps: true });
 
 // "Mis entradas": búsquedas por propietario y por email del comprador

@@ -2634,7 +2634,7 @@ router.get("/my-tickets/full", anyAuth, ensureUserId, async (req, res) => {
       Event.find({ _id: { $in: eventIds } })
         // accessType/price/capacity: para accessInfo (tipo de acceso del evento)
         // minAge/containsAlcohol: edad del evento y tramo con alcohol (M1)
-        .select("_id title image startAt endAt date city street ticketTiers.tierId ticketTiers.name ticketTiers.priceEUR ticketTiers.containsAlcohol club createdBy accessType price capacity minAge")
+        .select("_id title image startAt endAt date city street ticketTiers.tierId ticketTiers.name ticketTiers.priceEUR ticketTiers.containsAlcohol club createdBy accessType price capacity minAge guestList.entryUntil")
         .lean(),
       Order.find({ _id: { $in: orderIds } })
         .select("_id amountEUR currency qty tierName items.ticketTypeId items.unitAmount freeReservation status")
@@ -2726,6 +2726,8 @@ router.get("/my-tickets/full", anyAuth, ensureUserId, async (req, res) => {
         // canCancelReservation es false: la baja es DELETE /:id/guest-list.
         channel: t.channel === "list" ? "list" : "general",
         promoterCode: t.promoterCode || null,
+        // Hora límite de entrada con lista: solo en entradas de lista y si está puesta
+        ...(t.channel === "list" && ev?.guestList?.entryUntil ? { entryUntil: ev.guestList.entryUntil } : {}),
         // Plaza de lista PAGADA: no hay baja desde la app (solo reembolso del club)
         canLeaveList:
           isOwnerRole && t.channel === "list" && t.status === "issued" && (startMs === null || startMs > now) &&

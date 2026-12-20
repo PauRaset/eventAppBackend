@@ -236,6 +236,8 @@ async function publicListInfo({ eventId }) {
     closesAt: gl.closesAt ? new Date(gl.closesAt).toISOString() : null,
     codeRequired: true, // sin código de promotor no hay lista
   };
+  // Hora límite de entrada con lista: solo si está puesta
+  if (gl.entryUntil) body.entryUntil = new Date(gl.entryUntil).toISOString();
   if (lefts.length) body.spotsLeft = Math.max(0, Math.min(...lefts));
   return { status: 200, body };
 }
@@ -616,6 +618,8 @@ async function promoterStats({ event, clubUserId }) {
           _id: '$promoterId',
           signedUp: { $sum: 1 },
           scanned: { $sum: { $cond: [{ $eq: ['$status', 'checked_in'] }, 1, 0] } },
+          // Admitidas después de la hora límite de entrada (check-in con allowLate)
+          lateAdmitted: { $sum: { $cond: [{ $eq: ['$lateAdmitted', true] }, 1, 0] } },
         },
       },
     ]),
@@ -672,6 +676,7 @@ async function promoterStats({ event, clubUserId }) {
       scanned,
       pct: signedUp ? Math.round((scanned / signedUp) * 1000) / 10 : 0,
       payoutEUR: payoutFor(p, scanned, percentBase.get(k) || 0),
+      lateAdmitted: counts?.lateAdmitted || 0, // fuera de hora admitidos
     });
   }
   rows.sort((a, b) => a.name.localeCompare(b.name, 'es', { sensitivity: 'base' }) || a.code.localeCompare(b.code));
@@ -693,6 +698,7 @@ async function promoterStats({ event, clubUserId }) {
         scanned: listScanned,
         pct: listSignedUp ? Math.round((listScanned / listSignedUp) * 1000) / 10 : 0,
         payoutEUR: round2(rows.reduce((s, r) => s + (r.payoutEUR || 0), 0)),
+        lateAdmitted: rows.reduce((s, r) => s + (r.lateAdmitted || 0), 0),
       },
       general: { issued: g.issued || 0, scanned: g.scanned || 0 },
     },

@@ -205,7 +205,7 @@ function fileSlug(s) {
 
 function statsToCsv(stats) {
   const lines = [
-    ['Promotor', 'Código', 'Activo', 'Tipo de pago', 'Importe', 'Apuntados', 'Escaneados', '% escaneados', 'A pagar (EUR)'],
+    ['Promotor', 'Código', 'Activo', 'Tipo de pago', 'Importe', 'Apuntados', 'Escaneados', '% escaneados', 'A pagar (EUR)', 'Fuera de hora admitidos'],
   ];
   for (const r of stats.rows) {
     lines.push([
@@ -218,11 +218,12 @@ function statsToCsv(stats) {
       r.scanned,
       csvNum(r.pct),
       csvNum(r.payoutEUR),
+      r.lateAdmitted || 0,
     ]);
   }
   const t = stats.totals;
   lines.push([]);
-  lines.push(['Total lista', '', '', '', '', t.list.signedUp, t.list.scanned, csvNum(t.list.pct), csvNum(t.list.payoutEUR)]);
+  lines.push(['Total lista', '', '', '', '', t.list.signedUp, t.list.scanned, csvNum(t.list.pct), csvNum(t.list.payoutEUR), t.list.lateAdmitted || 0]);
   lines.push(['Entradas generales', '', '', '', '', t.general.issued, t.general.scanned, '', '']);
   return '﻿' + lines.map((l) => l.join(';')).join('\r\n') + '\r\n';
 }

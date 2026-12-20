@@ -64,6 +64,8 @@ function normalizedGuestList(gl) {
     mode: g.mode || GUEST_LIST_DEFAULTS.mode,
     priceEUR: Number(g.priceEUR || 0),
     closesAt: g.closesAt || null,
+    // Hora límite de entrada con lista: solo si está puesta
+    ...(g.entryUntil ? { entryUntil: g.entryUntil } : {}),
     capacity: Number(g.capacity || 0),
     perPromoterCapacity: Number(g.perPromoterCapacity || 0),
     consumesEventCapacity: g.consumesEventCapacity !== false,
@@ -186,6 +188,18 @@ async function validateConfig(body, event) {
         return bad('closes_after_event_end', 'La lista no puede cerrar después de que acabe el evento');
       }
       set.closesAt = d;
+    }
+  }
+  if (b.entryUntil !== undefined) {
+    // Hora límite de entrada con lista: fecha o null/'' (quitarla)
+    if (b.entryUntil === null || b.entryUntil === '') {
+      set.entryUntil = null;
+    } else {
+      const d = new Date(b.entryUntil);
+      if (typeof b.entryUntil === 'boolean' || typeof b.entryUntil === 'number' || Number.isNaN(d.getTime())) {
+        return bad('invalid_entry_until', 'entryUntil debe ser una fecha válida o null');
+      }
+      set.entryUntil = d;
     }
   }
   if (b.capacity !== undefined) {

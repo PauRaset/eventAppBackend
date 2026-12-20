@@ -1082,7 +1082,7 @@ app.post("/api/checkin", checkinLimiter, async (req, res) => {
     let ev = null;
     if (EventModel && mongoose.isValidObjectId(ticketEventId)) {
       ev = await EventModel.findById(ticketEventId)
-        .select("title club clubId createdBy startAt endAt date ticketTiers.tierId ticketTiers.name minAge")
+        .select("title club clubId createdBy startAt endAt date ticketTiers.tierId ticketTiers.name minAge guestList.entryUntil")
         .lean();
     }
     const eventTitle = ev?.title || "";
@@ -1156,16 +1156,54 @@ app.post("/api/checkin", checkinLimiter, async (req, res) => {
       return res.json(duplicateBody(ticket));
     }
 
+    // tierName: el portero necesita saber si la entrada lleva consumición
+    const tier = ticket.ticketTypeId
+      ? (ev?.ticketTiers || []).find((t) => t.tierId === ticket.ticketTypeId)
+      : null;
+
+    // g2) Hora límite de entrada con lista (guestList.entryUntil): SOLO entradas
+    // de lista y solo si el evento la tiene. Pasada la hora, no se marca como
+    // usada: 409 list_late con los datos de siempre para que la puerta decida;
+    // si repite con allowLate: true, entra y queda guardado quién y cuándo.
+    // Entradas generales y eventos sin entryUntil: exactamente como antes.
+    const entryUntilMs =
+      ticket.channel === "list" && ev?.guestList?.entryUntil ? new Date(ev.guestList.entryUntil).getTime() : NaN;
+    const lateList = Number.isFinite(entryUntilMs) && Date.now() > entryUntilMs;
+    if (lateList && body.allowLate !== true) {
+      await logTicket("list_late");
+      return res.status(409).json({
+        ok: false,
+        reason: "list_late",
+        error: "list_late",
+        entryUntil: new Date(entryUntilMs).toISOString(),
+        promoterCode: ticket.promoterCode || null,
+        promoterName: orderFields.promoterName || null,
+        serial: ticket.serial,
+        status: ticket.status,
+        buyerName,
+        tierName: tier?.name || orderTierName || "",
+        eventTitle,
+        ...listFields,
+        ...orderFields,
+        ...(await _checkinAgeFields(ticket, ev)), // MENOR (minorAge / ageRestricted)
+      });
+    }
+
     // h) Update atómico issued -> checked_in
+    const checkInSet = {
+      status: "checked_in",
+      checkedInAt: new Date(),
+      checkedInBy: scanClubId || "legacy_scanner",
+    };
+    if (lateList) {
+      // Admitida fuera de hora: quién la dejó pasar (equipo de puerta, sesión del club o clave) y cuándo
+      checkInSet.lateAdmitted = true;
+      checkInSet.lateAdmittedAt = checkInSet.checkedInAt;
+      checkInSet.lateAdmittedBy = scannedBy;
+    }
     const updated = await Ticket.findOneAndUpdate(
       { _id: ticket._id, status: "issued" },
-      {
-        $set: {
-          status: "checked_in",
-          checkedInAt: new Date(),
-          checkedInBy: scanClubId || "legacy_scanner",
-        },
-      },
+      { $set: checkInSet },
       { new: true }
     ).lean();
 
@@ -1186,11 +1224,6 @@ app.post("/api/checkin", checkinLimiter, async (req, res) => {
 
     await logTicket("ok");
 
-    // tierName: el portero necesita saber si la entrada lleva consumición
-    const tier = ticket.ticketTypeId
-      ? (ev?.ticketTiers || []).find((t) => t.tierId === ticket.ticketTypeId)
-      : null;
-
     return res.json({
       ok: true,
       serial: ticket.serial,
@@ -1204,6 +1237,7 @@ app.post("/api/checkin", checkinLimiter, async (req, res) => {
       // Menor de 18 el día del evento: minorAge (+ ageRestricted si no llega a la
       // edad mínima del evento). Solo campos nuevos; el check-in ya está hecho.
       ...(await _checkinAgeFields(ticket, ev)),
+      ...(lateList ? { lateAdmitted: true, entryUntil: new Date(entryUntilMs).toISOString() } : {}),
     });
   } catch (e) {
     console.error("❌ Error en /api/checkin:", e?.message || e);

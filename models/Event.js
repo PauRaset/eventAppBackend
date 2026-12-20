@@ -171,6 +171,11 @@ const guestListSchema = new mongoose.Schema(
     mode: { type: String, enum: ["free", "reduced"], default: "free" },
     priceEUR: { type: Number, default: 0, min: 0 },
     closesAt: { type: Date, default: null },
+    // Hora límite de ENTRADA con lista (opcional, sin valor = como siempre): a
+    // partir de ella el check-in de una entrada de lista responde 409 list_late
+    // salvo que la puerta la deje pasar (allowLate). Sin default: los eventos
+    // existentes no cambian.
+    entryUntil: { type: Date },
     capacity: { type: Number, default: 0, min: 0 },            // 0 = sin límite propio
     perPromoterCapacity: { type: Number, default: 0, min: 0 }, // 0 = sin límite
     consumesEventCapacity: { type: Boolean, default: true },
