@@ -4803,6 +4803,26 @@ async function requireOnboardingToAttend(req, res, next) {
   return requireOnboarding(req, res, (err) => (err ? next(err) : checkEventAge(req, res, next)));
 }
 
+/**
+ * ¿Puede MARCAR asistencia a este evento? (desmarcar no pasa por aquí)
+ *  - free_open: siempre.
+ *  - paid / free_limited: entrada válida (issued o checked_in) para el evento:
+ *    comprada, reservada gratis (la reserva emite su entrada), de lista o
+ *    asignada; por _id de Mongo, uid de Firebase o email verificado, como
+ *    /my-tickets/full (ticketViewerFilter).
+ */
+async function canMarkAttendance(req, event) {
+  const accessType = accessTypeOf(event);
+  if (accessType === "free_open") return { ok: true, accessType };
+  const owner = ticketOwnerFromRequest(req);
+  const me = await User.findById(req.user.id).select("firebaseUid").lean();
+  if (me && me.firebaseUid && !owner.ownerIds.includes(String(me.firebaseUid))) owner.ownerIds.push(String(me.firebaseUid));
+  const filter = ticketViewerFilter(owner);
+  if (!filter) return { ok: false, accessType };
+  const has = await Ticket.exists({ eventId: String(event._id), status: { $in: ["issued", "checked_in"] }, ...filter });
+  return { ok: !!has, accessType };
+}
+
 router.post("/:id/attend", anyAuth, ensureUserId, requireOnboardingToAttend, async (req, res) => {
   const eventId = req.params.id;
 
@@ -4811,7 +4831,10 @@ router.post("/:id/attend", anyAuth, ensureUserId, requireOnboardingToAttend, asy
     if (!mongoose.isValidObjectId(eventId)) {
       return res.status(400).json({ message: "ID de evento inválido" });
     }
-    const event = await Event.findById(eventId).select("_id title date image createdBy clubId club").lean();
+    // + tipo de acceso (accessTypeOf necesita precio, tandas y aforo para los eventos antiguos)
+    const event = await Event.findById(eventId)
+      .select("_id title date image createdBy clubId club accessType price ticketTiers capacity")
+      .lean();
     if (!event) return res.status(404).json({ message: "Evento no encontrado" });
 
     // 2) Usuario (Mongo id ya garantizado). attendees guarda ObjectId.
@@ -4829,7 +4852,20 @@ router.post("/:id/attend", anyAuth, ensureUserId, requireOnboardingToAttend, asy
     if (updateModified(pulled)) {
       attendedNow = false;
     } else {
-      //  b) Si no estaba: marcar ($addToSet: nunca dos veces)
+      //  b) Si no estaba: marcar. De pago o gratis con aforo: solo con
+      //     entrada válida (las asistencias que ya existen no se tocan).
+      const gate = await canMarkAttendance(req, event);
+      if (!gate.ok) {
+        return res.status(403).json({
+          error: "ticket_required",
+          accessType: gate.accessType,
+          message:
+            gate.accessType === "paid"
+              ? "Necesitas una entrada para marcar que vas a este evento"
+              : "Reserva tu plaza para marcar que vas a este evento",
+        });
+      }
+      //     $addToSet: nunca dos veces
       const added = await Event.updateOne(
         { _id: eventId, attendees: { $ne: userObjId } },
         { $addToSet: { attendees: userObjId } }
