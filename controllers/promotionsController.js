@@ -129,37 +129,25 @@ async function getAuthUser(req) {
  *  - o existe un Club con ese _id cuyo ownerUserId / managers incluyen su id.
  * Sin acceso por rol: antes cualquier usuario con role 'club' gestionaba
  * CUALQUIER club. Solo identidades verificadas por el middleware de auth
- * (req.user.id, req.firebaseUser.uid); nunca cabeceras ni email.
+ * (req.user.id, req.firebaseUser.uid), nunca cabeceras. Mismo criterio que
+ * /api/clubs (clubRoutes.getCallerAccess + clubHasPerson): un Club cuyo dueño o
+ * manager está guardado por email se reconoce si quien llama es una cuenta de
+ * club con ese email (sin distinguir mayúsculas).
  */
 async function canManageClub(req, clubId) {
   const target = String(clubId || '').trim();
   if (!target) return false;
 
-  const ids = new Set(
-    [req.user?.id, req.userId, req.firebaseUser?.uid].filter(Boolean).map(String)
-  );
-  if (!ids.size) return false;
+  // Carga perezosa: clubRoutes carga modelos y rutas que no hacen falta al arrancar este módulo
+  const { getCallerAccess, clubHasPerson } = require('../routes/clubRoutes');
+  const access = await getCallerAccess(req); // _id de Mongo <-> uid de Firebase, y email de cuenta club
+  if (!access.ids.size) return false;
 
-  // Completar la identidad: _id de Mongo <-> uid de Firebase del mismo usuario
-  if (UserModel) {
-    const or = [];
-    const mongoIds = [...ids].filter((v) => isValidObjectId(v));
-    if (mongoIds.length) or.push({ _id: { $in: mongoIds } });
-    or.push({ firebaseUid: { $in: [...ids] } });
-    const me = await UserModel.findOne({ $or: or }).select('_id firebaseUid').lean();
-    if (me?._id) ids.add(String(me._id));
-    if (me?.firebaseUid) ids.add(String(me.firebaseUid));
-  }
-
-  if (ids.has(target)) return true;
+  if (access.ids.has(target)) return true;
 
   if (ClubModel && isValidObjectId(target)) {
     const club = await ClubModel.findById(target).select('ownerUserId managers').lean();
-    if (club) {
-      return [club.ownerUserId, ...(club.managers || [])]
-        .filter(Boolean)
-        .some((p) => ids.has(String(p)));
-    }
+    if (club) return clubHasPerson(club, access);
   }
 
   return false;
