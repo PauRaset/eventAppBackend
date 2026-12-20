@@ -17,14 +17,6 @@
 // (checkGuestList) y mismos cupos (reserveListQuota), pero el aforo se RESERVA
 // (reserveStock) y el webhook checkout.session.completed lo convierte en venta.
 // Si caduca sin pagar, utils/stock.js releaseOrderStock devuelve los cupos.
-//
-// LISTA GENERAL (sin código de promotor): en una lista GRATIS activa, POST
-// /guest-list sin code apunta a la persona sin promotor (Order y Ticket con
-// channel 'list' y promoterId/promoterCode null). Cuenta en el total de la
-// lista (guestList.signedUp) y en el aforo como cualquier plaza de lista; no
-// en ningún GuestListCounter ni en la comisión de ningún promotor. En las
-// estadísticas sale aparte (totals.listNoPromoter) y dentro de totals.list.
-// Un código escrito pero no válido sigue dando invalid_code (no cae a general).
 const mongoose = require('mongoose');
 
 const Event = require('../models/Event');
@@ -141,7 +133,7 @@ function listPriceCents(gl) {
  *   'any'     validate: cualquiera de las dos
  * -> { event, promoter, promoterCap, spotsLeft } | { status, body }
  */
-async function checkGuestList({ eventId, user, rawCode, mode = 'free', allowNoCode = false }) {
+async function checkGuestList({ eventId, user, rawCode, mode = 'free' }) {
   const id = String(eventId || '');
   if (!HEX24.test(id)) return ERR.invalidEvent();
 
@@ -182,17 +174,6 @@ async function checkGuestList({ eventId, user, rawCode, mode = 'free', allowNoCo
     if (pending) return ERR.checkoutPending();
   }
 
-  // Lista general: sin código (ni vacío), solo si quien llama lo permite (alta gratis)
-  const noCode = rawCode === undefined || rawCode === null || (typeof rawCode === 'string' && rawCode.trim() === '');
-  if (noCode && allowNoCode) {
-    const lefts = [];
-    if (Number(gl.capacity) > 0) lefts.push(Number(gl.capacity) - (Number(gl.signedUp) || 0));
-    if (consumesEventCapacity(event)) lefts.push(capacityRemaining(event));
-    const spotsLeft = lefts.length ? Math.min(...lefts) : null;
-    if (spotsLeft !== null && spotsLeft <= 0) return ERR.full();
-    return { event, promoter: null, promoterCap: 0, spotsLeft };
-  }
-
   const code = normalizeCode(rawCode);
   if (!code) return ERR.invalidCode();
   const promoter = await Promoter.findOne({ clubUserId: event.createdBy, code })
@@ -219,14 +200,15 @@ async function checkGuestList({ eventId, user, rawCode, mode = 'free', allowNoCo
 
 /**
  * GET .../guest-list/public-info (sesión opcional): lo que la app necesita para
- * ofrecer la lista, SIN nada de promotores (ni nombres, ni códigos, ni cupos).
+ * saber si el evento tiene lista, SIN nada de promotores (ni nombres, ni
+ * códigos, ni cupos).
  *  - Lista activa y abierta (habilitada, sin cerrar, evento sin terminar y, si
  *    es de pago, con precio válido):
  *      { enabled: true, type: 'gratis'|'reducido', price (EUR), closesAt,
- *        codeRequired, spotsLeft? }
+ *        codeRequired: true, spotsLeft? }
  *    spotsLeft solo si hay límite (cupo total de la lista o aforo del evento
- *    cuando la lista lo ocupa); 0 = completa. codeRequired: la de pago se
- *    compra con código de promotor; la gratis admite la lista general.
+ *    cuando la lista lo ocupa); 0 = completa. codeRequired siempre true: sin
+ *    código de promotor no hay lista (apuntarse o comprar exige el código).
  *  - Si no: { enabled: false }.
  *  - Evento inexistente o borrador: 404.
  */
@@ -252,7 +234,7 @@ async function publicListInfo({ eventId }) {
     type: glMode === 'reduced' ? 'reducido' : 'gratis',
     price: glMode === 'reduced' ? listPriceCents(gl) / 100 : 0,
     closesAt: gl.closesAt ? new Date(gl.closesAt).toISOString() : null,
-    codeRequired: glMode === 'reduced',
+    codeRequired: true, // sin código de promotor no hay lista
   };
   if (lefts.length) body.spotsLeft = Math.max(0, Math.min(...lefts));
   return { status: 200, body };
@@ -336,35 +318,32 @@ async function reserveListQuota({ event, promoter, promoterCap, eventCapacity = 
     Event.updateOne({ _id: evId, 'guestList.signedUp': { $gt: 0 } }, { $inc: { 'guestList.signedUp': -1 } })
   );
 
-  // 1b) Cupo del promotor: fila del contador (si no existe) y +1 condicionado.
-  //     Lista general (sin promotor): no hay contador que mover.
-  if (promoter) {
-    try {
-      await GuestListCounter.updateOne(
-        { event: evId, promoter: promoter._id },
-        { $setOnInsert: { signedUp: 0 } },
-        { upsert: true }
-      );
-    } catch (e) {
-      if (e?.code !== 11000) {
-        await rollback();
-        throw e;
-      } // otra alta simultánea creó la fila: vale igual
-    }
-    const counterFilter = { event: evId, promoter: promoter._id };
-    if (promoterCap > 0) counterFilter.signedUp = { $lt: promoterCap };
-    const counted = await GuestListCounter.updateOne(counterFilter, { $inc: { signedUp: 1 } });
-    if (!modified(counted)) {
-      await rollback();
-      return { error: ERR.full() };
-    }
-    undo.push(() =>
-      GuestListCounter.updateOne(
-        { event: evId, promoter: promoter._id, signedUp: { $gt: 0 } },
-        { $inc: { signedUp: -1 } }
-      )
+  // 1b) Cupo del promotor: fila del contador (si no existe) y +1 condicionado
+  try {
+    await GuestListCounter.updateOne(
+      { event: evId, promoter: promoter._id },
+      { $setOnInsert: { signedUp: 0 } },
+      { upsert: true }
     );
+  } catch (e) {
+    if (e?.code !== 11000) {
+      await rollback();
+      throw e;
+    } // otra alta simultánea creó la fila: vale igual
   }
+  const counterFilter = { event: evId, promoter: promoter._id };
+  if (promoterCap > 0) counterFilter.signedUp = { $lt: promoterCap };
+  const counted = await GuestListCounter.updateOne(counterFilter, { $inc: { signedUp: 1 } });
+  if (!modified(counted)) {
+    await rollback();
+    return { error: ERR.full() };
+  }
+  undo.push(() =>
+    GuestListCounter.updateOne(
+      { event: evId, promoter: promoter._id, signedUp: { $gt: 0 } },
+      { $inc: { signedUp: -1 } }
+    )
+  );
 
   // 1c) Aforo del evento
   let consumed = false;
@@ -404,8 +383,7 @@ async function joinGuestList({ eventId, userId, rawCode }) {
     .lean();
   if (!user) return fail(401, 'unauthorized', 'Usuario no encontrado');
 
-  // Sin código en una lista gratis activa: lista general (promoter null)
-  const c = await checkGuestList({ eventId, user, rawCode, allowNoCode: true });
+  const c = await checkGuestList({ eventId, user, rawCode });
   if (c.body) return c;
   const { event, promoter, promoterCap } = c;
   const evId = event._id;
@@ -421,8 +399,8 @@ async function joinGuestList({ eventId, userId, rawCode }) {
   try {
     order = await Order.create({
       channel: 'list',
-      promoterId: promoter ? promoter._id : null,
-      promoterCode: promoter ? promoter.code : null,
+      promoterId: promoter._id,
+      promoterCode: promoter.code,
       freeReservation: false,
       userId: String(user._id),
       // Nombre para el portero en el check-in: nombre visible o @usuario,
@@ -466,7 +444,7 @@ async function joinGuestList({ eventId, userId, rawCode }) {
     eventId: String(evId),
     userId: String(user._id),
     orderId: String(order._id),
-    promoterId: promoter ? String(promoter._id) : null, // null = lista general
+    promoterId: String(promoter._id),
   });
 
   if (email) {
@@ -478,7 +456,7 @@ async function joinGuestList({ eventId, userId, rawCode }) {
         toEmail: email,
         ticketTheme: (typeof event.ticketTheme === 'string' && event.ticketTheme.trim()) || 'default',
         tickets: issued.tickets,
-        seatLabel: promoter ? `Lista · ${promoter.code}` : 'Lista',
+        seatLabel: `Lista · ${promoter.code}`,
         logTag: 'guest-list',
       }).catch(() => {});
     });
@@ -655,8 +633,6 @@ async function promoterStats({ event, clubUserId }) {
   ]);
 
   const countsById = new Map(byPromoter.filter((r) => r._id).map((r) => [String(r._id), r]));
-  // Lista general: plazas de lista sin promotor (alta sin código)
-  const noPromoter = byPromoter.find((r) => !r._id) || { signedUp: 0, scanned: 0 };
 
   // Base del porcentaje: importe de las órdenes de lista con alguna entrada escaneada
   const scannedOrderIds = [...new Set(scannedTickets.map((t) => t.orderId && String(t.orderId)).filter(Boolean))];
@@ -700,11 +676,8 @@ async function promoterStats({ event, clubUserId }) {
   }
   rows.sort((a, b) => a.name.localeCompare(b.name, 'es', { sensitivity: 'base' }) || a.code.localeCompare(b.code));
 
-  // Total de la lista: promotores + lista general (sin promotor)
-  const npSigned = Number(noPromoter.signedUp) || 0;
-  const npScanned = Number(noPromoter.scanned) || 0;
-  const listSignedUp = rows.reduce((s, r) => s + r.signedUp, 0) + npSigned;
-  const listScanned = rows.reduce((s, r) => s + r.scanned, 0) + npScanned;
+  const listSignedUp = rows.reduce((s, r) => s + r.signedUp, 0);
+  const listScanned = rows.reduce((s, r) => s + r.scanned, 0);
   const g = general[0] || { issued: 0, scanned: 0 };
 
   return {
@@ -720,12 +693,6 @@ async function promoterStats({ event, clubUserId }) {
         scanned: listScanned,
         pct: listSignedUp ? Math.round((listScanned / listSignedUp) * 1000) / 10 : 0,
         payoutEUR: round2(rows.reduce((s, r) => s + (r.payoutEUR || 0), 0)),
-      },
-      // Apuntados a la lista sin código de promotor (incluidos en list; sin comisión)
-      listNoPromoter: {
-        signedUp: npSigned,
-        scanned: npScanned,
-        pct: npSigned ? Math.round((npScanned / npSigned) * 1000) / 10 : 0,
       },
       general: { issued: g.issued || 0, scanned: g.scanned || 0 },
     },

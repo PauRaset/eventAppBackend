@@ -222,9 +222,6 @@ function statsToCsv(stats) {
   }
   const t = stats.totals;
   lines.push([]);
-  // Lista general (sin promotor): solo si hay alguien apuntado así
-  const np = t.listNoPromoter;
-  if (np && np.signedUp > 0) lines.push(['Lista general (sin promotor)', '', '', '', '', np.signedUp, np.scanned, csvNum(np.pct), '']);
   lines.push(['Total lista', '', '', '', '', t.list.signedUp, t.list.scanned, csvNum(t.list.pct), csvNum(t.list.payoutEUR)]);
   lines.push(['Entradas generales', '', '', '', '', t.general.issued, t.general.scanned, '', '']);
   return '﻿' + lines.map((l) => l.join(';')).join('\r\n') + '\r\n';

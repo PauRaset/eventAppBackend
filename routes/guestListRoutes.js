@@ -13,8 +13,8 @@
 // Lado del usuario de la app (lógica en utils/guestList.js):
 //   GET    /api/events/:id/guest-list/public-info   (sesión opcional; sin promotores)
 //   GET    /api/events/:id/guest-list/validate?code=XXX
-//   POST   /api/events/:id/guest-list   { code? }  (solo lista gratis; sin code = lista
-//          general, sin promotor; la de pago,
+//   POST   /api/events/:id/guest-list   { code }   (solo lista gratis; sin código no hay
+//          lista: invalid_code; la de pago,
 //          POST /api/payments/checkout { eventId, listPromoterCode })
 //   DELETE /api/events/:id/guest-list
 // Misma autenticación que /reserve (anyAuth + ensureUserId de eventRoutes, y
