@@ -53,4 +53,11 @@ module.exports = {
   'pdf.serial': "Codi",
   'pdf.notice': "Mostra aquest QR a l'entrada. La revenda o alteració invalida l'entrada.",
   'pdf.scan': "ESCANEJA",
+
+  // Stripe Checkout (routes/payments.js): nombres y descripción del producto.
+  'stripe.ticket_fallback': "Entrada NightVibe",
+  'stripe.event_fallback': "Esdeveniment NightVibe",
+  'stripe.description_fallback': "Entrada per a un esdeveniment NightVibe",
+  'stripe.fee_line': "Despeses de gestió · NightVibe",
+  'stripe.list_label': "Llista · {code}",
 };

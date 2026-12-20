@@ -17,6 +17,22 @@ const { checkGuestList, reserveListQuota, MIN_LIST_PRICE_CENTS } = require('../u
 const { tierMinAge, findTier } = require('../utils/eventAge');
 const { onboardingMode } = require('../utils/onboarding');
 const { orderLanguage } = require('../utils/userLanguage'); // idioma de la orden (email de entradas)
+const { t: tr, INTL_LOCALE } = require('../utils/i18n');
+
+// Stripe Checkout en el idioma de la orden. Stripe no tiene catalán: ca -> es.
+// Sin idioma (o desconocido): 'es', como siempre.
+const STRIPE_LOCALE = { es: 'es', ca: 'es', en: 'en', fr: 'fr' };
+function stripeLocale(lang) {
+  return STRIPE_LOCALE[lang] || 'es';
+}
+/** Fecha de la descripción del producto: formato corto del idioma, hora de Madrid (es: la de siempre). */
+function stripeDate(lang, d) {
+  try {
+    return new Date(d).toLocaleDateString(INTL_LOCALE[lang] || 'es-ES', { timeZone: 'Europe/Madrid' });
+  } catch (_) {
+    return new Date(d).toLocaleDateString('es-ES', { timeZone: 'Europe/Madrid' });
+  }
+}
 
 // Respuesta para eventos gratuitos en las rutas de compra (Stripe no admite 0 €).
 //  free_limited: la plaza se reserva gratis desde la app (POST /api/events/:id/reserve) -> 400
@@ -257,9 +273,9 @@ function tierStripeMeta(tier) {
   return tier ? { tierId: tier.tierId, tierName: String(tier.name).slice(0, 100) } : {};
 }
 
-/** Nombre del producto en Stripe: "<título> · <tanda>", o el título a secas. */
-function stripeProductName(event, tier) {
-  const baseTitle = event.title || 'Entrada NightVibe';
+/** Nombre del producto en Stripe: "<título> · <tanda>", o el título a secas (respaldo traducido). */
+function stripeProductName(event, tier, lang) {
+  const baseTitle = event.title || tr(lang, 'stripe.ticket_fallback');
   return tier ? `${baseTitle} · ${tier.name}` : baseTitle;
 }
 
@@ -902,7 +918,7 @@ async function startDirectCheckout(req, res) {
                 currency: 'eur',
                 unit_amount: PLATFORM_FEE_CENTS,
                 product_data: {
-                  name: 'Gastos de gestión · NightVibe',
+                  name: tr(orderLanguage({ req }), 'stripe.fee_line'),
                 },
               },
               quantity: qty,
@@ -1016,24 +1032,24 @@ async function startDirectCheckout(req, res) {
       // Descripción opcional para Stripe
       const descriptionParts = [];
       if (event.city) descriptionParts.push(event.city);
-      if (event.date) descriptionParts.push(new Date(event.date).toLocaleDateString('es-ES', { timeZone: 'Europe/Madrid' }));
+      if (event.date) descriptionParts.push(stripeDate(order.language, event.date));
       const productDescription =
         descriptionParts.length > 0
           ? descriptionParts.join(' • ')
-          : 'Entrada para evento NightVibe';
+          : tr(order.language, 'stripe.description_fallback');
   
       let session;
       try {
         session = await stripe.checkout.sessions.create({
           mode: 'payment',
-          locale: 'es',
+          locale: stripeLocale(order.language),
           line_items: [
             {
               price_data: {
                 currency: 'eur',
                 unit_amount: toCents(unit),
                 product_data: {
-                  name: tierSale ? stripeProductName(event, tierSale.tier) : event.title || 'Entrada NightVibe',
+                  name: tierSale ? stripeProductName(event, tierSale.tier, order.language) : event.title || tr(order.language, 'stripe.ticket_fallback'),
                   description: productDescription,
                   // 👇 solo añadimos images si tenemos una URL válida
                   ...(eventImageUrl ? { images: [eventImageUrl] } : {}),
@@ -1465,9 +1481,9 @@ async function listCheckout(req, res, body, eventId) {
   }
 
   const eventImageUrl = resolveEventImageUrl(req, event);
-  const descriptionParts = [event.title || 'Evento NightVibe'];
+  const descriptionParts = [event.title || tr(order.language, 'stripe.event_fallback')];
   if (event.city) descriptionParts.push(event.city);
-  if (event.date) descriptionParts.push(new Date(event.date).toLocaleDateString('es-ES', { timeZone: 'Europe/Madrid' }));
+  if (event.date) descriptionParts.push(stripeDate(order.language, event.date));
 
   const returnUrl = returnUrlParsed.value;
   const successUrl = returnUrl
@@ -1482,14 +1498,15 @@ async function listCheckout(req, res, body, eventId) {
   try {
     session = await stripe.checkout.sessions.create({
       mode: 'payment',
-      locale: 'es',
+      locale: stripeLocale(order.language),
       line_items: [
         {
           price_data: {
             currency: 'eur',
             unit_amount: unitCents,
             product_data: {
-              name: label,
+              // En Stripe, traducido; en la orden (items) sigue `label` en español
+              name: tr(order.language, 'stripe.list_label', { code: promoter.code }),
               description: descriptionParts.join(' • '),
               ...(eventImageUrl ? { images: [eventImageUrl] } : {}),
               metadata: { eventId: String(event._id), ticketTheme, channel: 'list', promoterCode: promoter.code },
@@ -1503,7 +1520,7 @@ async function listCheckout(req, res, body, eventId) {
                 price_data: {
                   currency: 'eur',
                   unit_amount: feeCents,
-                  product_data: { name: 'Gastos de gestión · NightVibe' },
+                  product_data: { name: tr(order.language, 'stripe.fee_line') },
                 },
                 quantity: 1,
               },
@@ -1740,7 +1757,7 @@ router.post('/checkout', anyAuthMw, resolveAppUser, requireOnboarding, checkoutL
             price_data: {
               currency: 'eur',
               unit_amount: PLATFORM_FEE_CENTS,
-              product_data: { name: 'Gastos de gestión · NightVibe' },
+              product_data: { name: tr(orderLanguage({ user: { language: req.appUserLanguage }, req }), 'stripe.fee_line') },
             },
             quantity: qty,
           }
@@ -1799,11 +1816,11 @@ router.post('/checkout', anyAuthMw, resolveAppUser, requireOnboarding, checkoutL
 
     const descriptionParts = [];
     if (event.city) descriptionParts.push(event.city);
-    if (event.date) descriptionParts.push(new Date(event.date).toLocaleDateString('es-ES', { timeZone: 'Europe/Madrid' }));
+    if (event.date) descriptionParts.push(stripeDate(order.language, event.date));
     const productDescription =
-      descriptionParts.length > 0 ? descriptionParts.join(' • ') : 'Entrada para evento NightVibe';
+      descriptionParts.length > 0 ? descriptionParts.join(' • ') : tr(order.language, 'stripe.description_fallback');
 
-    const productName = stripeProductName(event, tier);
+    const productName = stripeProductName(event, tier, order.language);
 
     const returnUrl = returnUrlParsed.value;
     const successUrl = returnUrl
@@ -1820,7 +1837,7 @@ router.post('/checkout', anyAuthMw, resolveAppUser, requireOnboarding, checkoutL
     try {
       session = await stripe.checkout.sessions.create({
         mode: 'payment',
-        locale: 'es',
+        locale: stripeLocale(order.language),
         line_items: [
           {
             price_data: {
