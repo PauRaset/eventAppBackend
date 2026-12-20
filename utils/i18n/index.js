@@ -43,7 +43,13 @@ function t(lang, key, params) {
     if (typeof text !== 'string') return String(key);
     return interpolate(text, params);
   } catch (_) {
-    return String(key);
+    // Algo roto en ese idioma (diccionario, parámetros…): el texto en español
+    try {
+      const es = lookup(DICTS[DEFAULT_LANGUAGE], key);
+      return typeof es === 'string' ? interpolate(es, params) : String(key);
+    } catch (__) {
+      return String(key);
+    }
   }
 }
 

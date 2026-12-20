@@ -2,6 +2,7 @@
 const sgMail = require('@sendgrid/mail');
 const { buildTicketPdf } = require('./buildTicketPdf');
 const { redact } = require('./logRedact'); // emails y teléfonos fuera de los logs
+const { t } = require('./i18n'); // textos en es/ca/en/fr; nunca lanza y vuelve al español
 
 // Validación de credenciales en arranque (para fallar pronto en prod)
 if (!process.env.SENDGRID_API_KEY) {
@@ -46,6 +47,8 @@ sgMail.setApiKey(process.env.SENDGRID_API_KEY);
  * @param {string} [opts.buyerName]       Nombre del comprador (si lo tienes)
  * @param {string} [opts.seatLabel]       Etiqueta de entrada/asiento/mesa (opcional)
  * @param {string} [opts.ticketTheme]     Tema/plantilla (ej: "default", "clubX")
+ * @param {string} [opts.language]        Idioma del email y del PDF (Order.language): es | ca | en | fr.
+ *                                        Sin él o desconocido: español (el texto de siempre).
  */
 async function sendTicketEmail({
   to,
@@ -66,7 +69,10 @@ async function sendTicketEmail({
   ticketTheme = '',
   // Solo para los logs: la orden se identifica por su id (nunca el email)
   orderId = '',
+  language,
 }) {
+  // Textos del idioma de la orden (t: idioma desconocido o clave sin texto -> español)
+  const L = (key, params) => t(language, `email.ticket.${key}`, params);
   if (!process.env.SENDGRID_FROM) {
     throw new Error('Falta la variable SENDGRID_FROM (remitente) en el .env');
   }
@@ -117,6 +123,7 @@ async function sendTicketEmail({
 
       buyerName,
       ticketTheme: themeName,
+      language,
 
       // Logo opcional para el tema clubX (si existe en ENV)
       brandLogoPath: themeName === 'clubX' ? (process.env.CLUBX_TICKET_LOGO_PATH || '').trim() : '',
@@ -141,8 +148,11 @@ async function sendTicketEmail({
   const safeClub  = escapeHtml(clubName || '');
   const safeSeat  = escapeHtml(first.seatLabel || '');
 
-  const qtyLabel = normalizedTickets.length > 1 ? ` (${normalizedTickets.length})` : '';
-  const subject = `🎟️ ${safeClub ? safeClub + ' — ' : ''}Tu${qtyLabel} entrada${normalizedTickets.length > 1 ? 's' : ''}: ${eventTitle}${eventDate ? ' · ' + eventDate : ''}`;
+  // «Tu entrada» / «Tu (3) entradas» (en español, el asunto de siempre)
+  const qtyText = normalizedTickets.length > 1
+    ? L('subject_many', { count: normalizedTickets.length })
+    : L('subject_one');
+  const subject = `🎟️ ${safeClub ? safeClub + ' — ' : ''}${qtyText}: ${eventTitle}${eventDate ? ' · ' + eventDate : ''}`;
 
   const html = `
   <div style="background:#0b0f19;padding:24px;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#e5e7eb;">
@@ -159,35 +169,35 @@ async function sendTicketEmail({
 
       <tr>
         <td style="padding:18px 22px 8px;">
-          ${safeBuyer ? `<div style="margin-bottom:8px"><b style="color:#e5e7eb">Comprador:</b> <span style="color:#cbd5e1">${safeBuyer}</span></div>` : ``}
-          ${safeSeat ? `<div style="margin-bottom:8px"><b style="color:#e5e7eb">Entrada:</b> <span style="color:#cbd5e1">${safeSeat}</span></div>` : ``}
-          <div style="margin-bottom:10px"><b style="color:#e5e7eb">Serial:</b> <span style="color:#cbd5e1">${safeSerial}</span></div>
-          <div style="margin:12px 0 18px;color:#93a4bf;font-size:13px">Presenta el QR en la entrada, adjuntamos un PDF con las entradas.</div>
+          ${safeBuyer ? `<div style="margin-bottom:8px"><b style="color:#e5e7eb">${L('buyer')}</b> <span style="color:#cbd5e1">${safeBuyer}</span></div>` : ``}
+          ${safeSeat ? `<div style="margin-bottom:8px"><b style="color:#e5e7eb">${L('seat')}</b> <span style="color:#cbd5e1">${safeSeat}</span></div>` : ``}
+          <div style="margin-bottom:10px"><b style="color:#e5e7eb">${L('serial')}</b> <span style="color:#cbd5e1">${safeSerial}</span></div>
+          <div style="margin:12px 0 18px;color:#93a4bf;font-size:13px">${L('show_qr')}</div>
 
           <!--<div style="text-align:center;padding:18px;background:#0b0f19;border:1px solid #1e293b;border-radius:12px">
             <img src="cid:qrimg" width="240" height="240" alt="QR Entrada" style="display:inline-block;border-radius:10px" />
           </div>-->
 
           <div style="margin-top:18px;color:#9fb0c9;font-size:12px;line-height:1.5">
-            Abre el adjunto <b>ticket.pdf</b>.
+            ${L('open_attachment', { file: '<b>ticket.pdf</b>' })}
           </div>
         </td>
       </tr>
 
       <tr>
         <td style="padding:16px 22px;border-top:1px solid #1e293b;color:#93a4bf;font-size:12px">
-          Este email fue enviado a <span style="color:#cbd5e1">${escapeHtml(to)}</span>.
+          ${L('sent_to', { email: `<span style="color:#cbd5e1">${escapeHtml(to)}</span>` })}
         </td>
       </tr>
     </table>
   </div>
   `;
 
-  const text = `Tu entrada de NightVibe
-${clubName ? 'Club: ' + clubName + '\n' : ''}Evento: ${eventTitle}
-${eventDate ? 'Fecha: ' + eventDate + '\n' : ''}${venue ? 'Lugar: ' + venue + '\n' : ''}${normalizedTickets.length === 1 && first.seatLabel ? 'Entrada: ' + first.seatLabel + '\n' : ''}Serials: ${normalizedTickets.map(t => t.serial).join(', ')}
+  const text = `${L('text_title')}
+${clubName ? L('text_club') + ' ' + clubName + '\n' : ''}${L('text_event')} ${eventTitle}
+${eventDate ? L('text_date') + ' ' + eventDate + '\n' : ''}${venue ? L('text_venue') + ' ' + venue + '\n' : ''}${normalizedTickets.length === 1 && first.seatLabel ? L('text_seat') + ' ' + first.seatLabel + '\n' : ''}${L('text_serials')} ${normalizedTickets.map(tk => tk.serial).join(', ')}
 
-Adjuntamos un PDF con tu ticket por si el QR no se muestra en tu cliente de email.`;
+${L('text_pdf_note')}`;
 
   const msg = {
     to,

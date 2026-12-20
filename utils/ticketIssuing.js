@@ -12,6 +12,7 @@ const QRCode = require('qrcode');
 const Order = require('../models/Order');
 const Event = require('../models/Event');
 const Ticket = require('../models/Ticket');
+const { t: tr, formatDate } = require('./i18n'); // email de entradas en el idioma de la orden
 // sendTicketEmail se carga al enviar (no al cargar el módulo): exige
 // SENDGRID_API_KEY al cargarse, y este módulo lo cargan también scripts que
 // nunca envían emails (p. ej. backfillAccumulatedMissions.js vía eventRoutes).
@@ -192,13 +193,10 @@ async function sendOrderTicketsEmail({
     const freshEvt = event || (await Event.findById(eventId).lean());
     const clubName = freshEvt?.clubName || freshEvt?.club?.entityName || '';
     const venue = freshEvt?.locationName || freshEvt?.venue || '';
-    const eventDate = freshEvt?.startAt
-      ? new Date(freshEvt.startAt).toLocaleString('es-ES', {
-          dateStyle: 'medium',
-          timeStyle: 'short',
-          timeZone: 'Europe/Madrid', // hora del local, no la del servidor
-        })
-      : '';
+    // Idioma de la orden (sin él, español). Fecha con Intl en ese idioma y en
+    // hora de Madrid (en español, exactamente la de siempre: dateStyle medium + timeStyle short)
+    const language = order.language || undefined;
+    const eventDate = freshEvt?.startAt ? formatDate(language, freshEvt.startAt, 'datetime') : '';
 
     if (!toEmail) {
       console.warn(`[${logTag}] No email found in order/session; skipping email send.`, {
@@ -221,7 +219,7 @@ async function sendOrderTicketsEmail({
     await sendTicketEmailWithRetry(
       {
         to: toEmail,
-        eventTitle: freshEvt?.title || 'Entrada NightVibe',
+        eventTitle: freshEvt?.title || tr(language, 'email.ticket.title_fallback'),
         clubName,
         eventDate,
         venue,
@@ -238,7 +236,7 @@ async function sendOrderTicketsEmail({
         orderId: String(order._id), // solo para los logs de sendTicketEmail
         // Idioma de la orden (Order.language; sin él, español): también en el
         // reintento automático y en el reenvío, que pasan por aquí con la orden
-        language: order.language || undefined,
+        language,
       },
       { logTag, attempts }
     );

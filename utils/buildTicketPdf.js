@@ -1,5 +1,6 @@
 // utils/buildTicketPdf.js
 const PDFDocument = require('pdfkit');
+const { t } = require('./i18n'); // textos en es/ca/en/fr; nunca lanza y vuelve al español
 
 function buildTicketPdf({
   eventTitle,
@@ -20,7 +21,10 @@ function buildTicketPdf({
   // Logo opcional (para branding por cuenta)
   brandLogoPath,
   brandLogoPngBuffer,
+  // Idioma de los textos (Order.language). Sin él o desconocido: español (los de siempre)
+  language,
 }) {
+  const L = (key, params) => t(language, `pdf.${key}`, params);
   return new Promise((resolve, reject) => {
     try {
       const doc = new PDFDocument({ size: 'A4', margin: 48 });
@@ -143,10 +147,10 @@ function buildTicketPdf({
         // Encabezado
         const headerY = cardY + 18;
         const headerLabel = (themeName === 'clubX' || themeName === 'primeraEvents')
-          ? 'ENTRADA'
-          : 'NIGHTVIBE — DIGITAL TICKET';
+          ? L('header_club')
+          : L('header_default');
 
-        const pageSuffix = totalTickets > 1 ? ` • ENTRADA ${index + 1}/${totalTickets}` : '';
+        const pageSuffix = totalTickets > 1 ? L('page_suffix', { n: index + 1, total: totalTickets }) : '';
         doc.fillColor(COLOR_MUTED).fontSize(10).text(headerLabel + pageSuffix, cardX + 22, headerY);
 
         // Logo de marca (por tema) — opcional
@@ -190,7 +194,7 @@ function buildTicketPdf({
 
         // Evento — tipografía grande
         const titleY = headerY + (clubName ? 50 : 30);
-        doc.fillColor(T.title).fontSize(28).text(eventTitle || 'Evento', cardX + 22, titleY, { width: cardW - 44 });
+        doc.fillColor(T.title).fontSize(28).text(eventTitle || L('event_fallback'), cardX + 22, titleY, { width: cardW - 44 });
 
         // Subinfo (fecha + venue)
         let subY = titleY + 34;
@@ -231,25 +235,25 @@ function buildTicketPdf({
         let y = topY;
 
         if (buyerName) {
-          doc.text('Comprador', leftX, y);
+          doc.text(L('buyer'), leftX, y);
           doc.fillColor(T.sub).text(buyerName, leftX + 100, y);
           y += lineH;
           doc.fillColor(COLOR_TEXT);
         }
 
         if (pageSeatLabel) {
-          doc.text('Entrada', leftX, y);
+          doc.text(L('seat'), leftX, y);
           doc.fillColor(T.sub).text(pageSeatLabel, leftX + 100, y);
           y += lineH;
           doc.fillColor(COLOR_TEXT);
         }
 
-        doc.text('Serial', leftX, y);
+        doc.text(L('serial'), leftX, y);
         doc.fillColor(T.sub).text(pageSerial || '—', leftX + 100, y);
         y += lineH;
 
         doc.fillColor(COLOR_MUTED).fontSize(10)
-          .text('Muestra este QR en la entrada. La reventa o alteración invalida la entrada.', leftX, y + 6, { width: cardW - 44 });
+          .text(L('notice'), leftX, y + 6, { width: cardW - 44 });
 
         // QR (posición ya calculada arriba para centrarlo)
         try {
@@ -259,7 +263,7 @@ function buildTicketPdf({
           doc.roundedRect(qrX - 6, qrY - 6, qrSize + 12, qrSize + 12, 10).lineWidth(1).stroke(COLOR_ACCENT);
           doc.image(pageQrPngBuffer, qrX, qrY, { width: qrSize, height: qrSize });
           doc.restore();
-          doc.fillColor(COLOR_MUTED).fontSize(9).text('SCAN ME', qrX, qrY + qrSize + 8, { width: qrSize, align: 'center' });
+          doc.fillColor(COLOR_MUTED).fontSize(9).text(L('scan'), qrX, qrY + qrSize + 8, { width: qrSize, align: 'center' });
         } catch (_) {
           // omit QR if fails
         }
