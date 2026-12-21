@@ -511,6 +511,55 @@ async function notifyLevelCompletedByPhoto({ event, userId, clubId, levelNumber 
   }
 }
 
+/**
+ * «Foto no aceptada» (photo_rejected, bandeja + push) de una foto NORMAL (sin
+ * misión), en el idioma de quien la subió: «Tu foto en {evento} no ha sido
+ * aceptada: {motivo}» (sin motivo, sin esa parte). meta con eventId, eventTitle,
+ * clubId y photoId; abre el evento (routeTarget event:<id>). Nunca lanza.
+ */
+async function notifyWallPhotoRejected({ event, photo, reason = "" }) {
+  try {
+    const userId = photo?.by ? String(photo.by) : null;
+    const eventId = event?._id ? String(event._id) : null;
+    if (!userId || !eventId || !mongoose.isValidObjectId(userId)) return;
+    let eventTitle = event.title;
+    if (eventTitle === undefined) eventTitle = (await Event.findById(eventId).select("title").lean())?.title;
+    const clubId = event.createdBy ? String(event.createdBy._id || event.createdBy) : null;
+    const photoId = photo.photoId ? String(photo.photoId) : null;
+    const cleanReason = String(reason || "").replace(/\s+/g, " ").trim().slice(0, 300);
+    const text = notificationText(
+      await languageForUser(userId),
+      "photo_rejected",
+      { eventTitle: eventTitle || "", reason: cleanReason },
+      { variant: cleanReason ? "wall" : "wall_no_reason" }
+    );
+    const notification = await Notification.create({
+      user: userId,
+      type: "photo_rejected",
+      event: eventId,
+      photoId,
+      title: text.title,
+      body: text.body,
+      routeTarget: `event:${eventId}`,
+      previewImage: null,
+      pushSent: false,
+      read: false,
+      readAt: null,
+      meta: { ...text.meta, eventId, clubId, photoId },
+    });
+    if (notification?._id) await sendPushNotificationToUser(userId, notification);
+  } catch (e) {
+    console.warn("[notifications] notifyWallPhotoRejected failed:", e?.message || e);
+  }
+}
+
+/** «Foto no aceptada» de cualquier foto: de misión (con su misión) o normal. */
+async function notifyPhotoRejected({ event, photo, reason = "" }) {
+  const missionId = photo?.validatedForMissionId || photo?.missionId || null;
+  if (missionId) return notifyMissionPhoto({ type: "photo_rejected", event, photo, reason });
+  return notifyWallPhotoRejected({ event, photo, reason });
+}
+
 function rawPhotoValue(entry) {
   if (!entry) return "";
   if (typeof entry === "string") return entry;
@@ -1533,13 +1582,13 @@ async function applyPhotoApprovalEffects({ req, event, photo }) {
   }
 }
 
-/** «Foto no aceptada» tras un rechazo de la IA: motivo = aiReasonUser (idioma del usuario). */
+/** «Foto no aceptada» tras un rechazo de la IA (misión o normal): motivo = aiReasonUser (idioma del usuario). */
 async function notifyAiRejection(eventId, photoId) {
   try {
-    const ev = await Event.findOne({ _id: eventId, "photos.photoId": photoId }, { createdBy: 1, club: 1, "photos.$": 1 }).lean();
+    const ev = await Event.findOne({ _id: eventId, "photos.photoId": photoId }, { title: 1, createdBy: 1, club: 1, "photos.$": 1 }).lean();
     const photo = ev?.photos?.[0];
     if (!photo || photo.status !== "rejected") return;
-    await notifyMissionPhoto({ type: "photo_rejected", event: ev, photo, reason: photo.aiReasonUser || "" });
+    await notifyPhotoRejected({ event: ev, photo, reason: photo.aiReasonUser || "" });
   } catch (e) {
     console.warn("[photoReview] notifyAiRejection failed:", e?.message || e);
   }
@@ -1614,6 +1663,9 @@ async function runPhotoReview({ eventId, photoId, imagePath, isMissionPhoto, pho
     if (result.moderation === "blocked") {
       // Rechazo directo, aunque el club ya la hubiera tocado: contenido explícito fuera.
       // El umbral de confianza NO aplica a la moderación.
+      // ¿Ya estaba rechazada? (entonces ya se avisó: «Foto no aceptada» una vez por rechazo)
+      const before = await Event.findOne({ _id: eventId, "photos.photoId": photoId }, { "photos.$": 1 }).lean();
+      const wasRejected = before?.photos?.[0]?.status === "rejected";
       await Event.updateOne(
         { _id: eventId, "photos.photoId": photoId },
         {
@@ -1632,7 +1684,7 @@ async function runPhotoReview({ eventId, photoId, imagePath, isMissionPhoto, pho
       }
       console.warn("[photoReview] foto BLOQUEADA por moderación y archivo borrado", { eventId: String(eventId), photoId });
       await purgeRejectedPhoto(eventId, photoId); // la entrada se queda sin imagen
-      if (isMissionPhoto) await notifyAiRejection(eventId, photoId);
+      if (!wasRejected) await notifyAiRejection(eventId, photoId);
       return;
     }
 
@@ -1650,7 +1702,7 @@ async function runPhotoReview({ eventId, photoId, imagePath, isMissionPhoto, pho
         }
       );
       if ((r.n ?? r.matchedCount) === 1) {
-        if (isMissionPhoto) await notifyAiRejection(eventId, photoId);
+        await notifyAiRejection(eventId, photoId);
         return;
       }
     }
@@ -4416,10 +4468,10 @@ router.post("/:id/photos/:photoId/reject", anyAuth, ensureUserId, async (req, re
 
     await event.save();
 
-    // «Foto no aceptada» a quien la subió (solo fotos de misión y solo si no
-    // estaba ya rechazada): motivo = la nota del club, si la ha puesto.
+    // «Foto no aceptada» a quien la subió (misión o normal, solo si no estaba
+    // ya rechazada): motivo = la nota del club, si la ha puesto.
     if (!wasRejected) {
-      await notifyMissionPhoto({ type: "photo_rejected", event, photo: event.photos[idx], reason: note });
+      await notifyPhotoRejected({ event, photo: event.photos[idx], reason: note });
     }
 
     // Rechazo del club = borrada del todo en el acto: sin archivo, fuera de los

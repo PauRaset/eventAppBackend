@@ -30,6 +30,9 @@ module.exports = {
   'notif.photo_rejected.body_no_reason': "Your photo for {missionTitle} at {clubName} wasn't accepted.",
   'notif.photo_rejected.body_generic': "Your photo at {clubName} wasn't accepted: {reason}",
   'notif.photo_rejected.body_generic_no_reason': "Your photo at {clubName} wasn't accepted.",
+  // Foto normal (sin misión)
+  'notif.photo_rejected.body_wall': "Your photo at {eventTitle} wasn't accepted: {reason}",
+  'notif.photo_rejected.body_wall_no_reason': "Your photo at {eventTitle} wasn't accepted.",
 
   // Email de entradas (utils/sendTicketEmail) y PDF (utils/buildTicketPdf).
   'email.ticket.title_fallback': "NightVibe ticket",
