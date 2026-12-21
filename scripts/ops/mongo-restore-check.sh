@@ -97,72 +97,75 @@ run_mongosh() {
   NV_MODE="$1" NV_COLLECTIONS="$COLLECTIONS" NV_LIMIT_MB="$CLUSTER_LIMIT_MB" \
   NV_SKIP_SPACE_CHECK="${NV_SKIP_SPACE_CHECK:-}" \
     mongosh --nodb --quiet --norc --eval '
+      // Todo lo que usa este código está definido AQUÍ, en el nivel superior y
+      // antes de usarse. Sin declaraciones «function» dentro de bloques: el
+      // reescritor de mongosh las saca de su bloque y dejan de ver las
+      // constantes de al lado (fallaba con «MAX_SANE is not defined»).
       const P = process.env.NV_PROD, T = process.env.NV_TARGET, MODE = process.env.NV_MODE;
-      const PROTECTED = process.env.NV_PROTECTED.split(",").map((s) => s.trim()).filter(Boolean);
-      function guard() {
-        // Segunda comprobación del destino, dentro de mongosh.
+      const PROTECTED = String(process.env.NV_PROTECTED || "").split(",").map((s) => s.trim()).filter(Boolean);
+      const MAX_SANE = 1e15; // 1 PB: por encima, el dato no es fiable
+      const MB = 1048576;
+
+      // Segunda comprobación del destino, dentro de mongosh.
+      const guard = () => {
         if (!P || !T || T !== P + "_restorecheck" || !T.endsWith("_restorecheck") || T === P || PROTECTED.includes(T)) {
           throw new Error("destino no permitido");
         }
-      }
-      guard();
-      const conn = new Mongo(process.env.NV_MONGO_URI);
-      const prod = conn.getDB(P), tmp = conn.getDB(T);
-      if (MODE === "precheck") {
-        // Espacio: storageSize + indexSize de dbStats (scale 1, en bytes) de
-        // cada base. En mongosh esos campos pueden llegar como número, Int32,
-        // Double, Long (int64) o Decimal128: «Long + Long» en JS CONCATENA
-        // texto (de ahí cifras absurdas), así que todo pasa por toBytes().
-        // Si algo no se puede leer bien, no se inventa: se avisa y solo se
-        // sigue con NV_SKIP_SPACE_CHECK=1.
-        const MAX_SANE = 1e15; // 1 PB: por encima, el dato no es fiable
-        function toBytes(v) {
-          let n = NaN;
-          if (typeof v === "number") n = v;
-          else if (typeof v === "bigint") n = Number(v);
-          else if (typeof v === "string") n = /^\s*\d+(\.\d+)?([eE][+-]?\d+)?\s*$/.test(v) ? Number(v) : NaN;
-          else if (v && typeof v === "object") {
-            if (typeof v.toNumber === "function") n = v.toNumber();              // Long
-            else if (v.$numberLong !== undefined) n = toBytes(String(v.$numberLong));
-            else if (v.$numberDecimal !== undefined) n = toBytes(String(v.$numberDecimal));
-            else if (v.$numberDouble !== undefined) n = toBytes(String(v.$numberDouble));
-            else if (v.$numberInt !== undefined) n = toBytes(String(v.$numberInt));
-            else if (v._bsontype === "Decimal128") n = toBytes(v.toString());
-            else if (typeof v.valueOf === "function" && typeof v.valueOf() === "number") n = v.valueOf(); // Int32, Double
-          }
-          return Number.isFinite(n) && n >= 0 && n <= MAX_SANE ? n : NaN;
+      };
+
+      // Tamaños de dbStats: número, Int32, Double, Long (int64), Decimal128,
+      // EJSON o bigint. «Long + Long» en JS CONCATENA texto, así que todo pasa
+      // por aquí. Lo que no se pueda leer bien devuelve NaN (nunca se inventa).
+      const toBytes = (v) => {
+        let n = NaN;
+        if (typeof v === "number") n = v;
+        else if (typeof v === "bigint") n = Number(v);
+        else if (typeof v === "string") n = /^\s*\d+(\.\d+)?([eE][+-]?\d+)?\s*$/.test(v) ? Number(v) : NaN;
+        else if (v && typeof v === "object") {
+          if (typeof v.toNumber === "function") n = v.toNumber();                      // Long
+          else if (v.$numberLong !== undefined) n = toBytes(String(v.$numberLong));
+          else if (v.$numberDecimal !== undefined) n = toBytes(String(v.$numberDecimal));
+          else if (v.$numberDouble !== undefined) n = toBytes(String(v.$numberDouble));
+          else if (v.$numberInt !== undefined) n = toBytes(String(v.$numberInt));
+          else if (v._bsontype === "Decimal128") n = toBytes(v.toString());
+          else if (typeof v.valueOf === "function" && typeof v.valueOf() === "number") n = v.valueOf(); // Int32, Double
         }
+        return Number.isFinite(n) && n >= 0 && n <= MAX_SANE ? n : NaN;
+      };
+      const mb = (b) => (b / MB).toFixed(1) + "MB";
+
+      // storageSize + indexSize (bytes) de una base; si no se puede, NaN y el
+      // motivo en problems.
+      const dbBytes = (conn, name, problems) => {
+        let st;
+        try { st = conn.getDB(name).runCommand({ dbStats: 1, scale: 1 }); }
+        catch (e) { problems.push("dbStats de " + name + " falló"); return NaN; }
+        if (!st || toBytes(st.ok) !== 1) { problems.push("dbStats de " + name + " sin ok"); return NaN; }
+        const s = toBytes(st.storageSize), i = toBytes(st.indexSize);
+        if (Number.isNaN(s) || Number.isNaN(i)) { problems.push("storageSize/indexSize ilegibles en " + name); return NaN; }
+        return s + i;
+      };
+
+      const precheck = (conn, tmp) => {
         const problems = [];
-        function dbBytes(name) {
-          let st;
-          try { st = conn.getDB(name).runCommand({ dbStats: 1, scale: 1 }); }
-          catch (e) { problems.push("dbStats de " + name + " falló"); return NaN; }
-          if (!st || st.ok !== 1 && toBytes(st.ok) !== 1) { problems.push("dbStats de " + name + " sin ok"); return NaN; }
-          const s = toBytes(st.storageSize), i = toBytes(st.indexSize);
-          if (Number.isNaN(s) || Number.isNaN(i)) { problems.push("storageSize/indexSize ilegibles en " + name); return NaN; }
-          return s + i;
-        }
-        const mb = (b) => (b / 1048576).toFixed(1) + "MB";
         let names = [];
-        let leftover = false;
         try {
           const dbs = conn.getDB("admin").adminCommand({ listDatabases: 1, nameOnly: true });
-          if (dbs && dbs.ok && Array.isArray(dbs.databases)) {
-            names = dbs.databases.map((d) => d.name);
-            leftover = names.includes(T);
-          } else problems.push("listDatabases sin permiso o sin datos");
+          if (dbs && toBytes(dbs.ok) === 1 && Array.isArray(dbs.databases)) names = dbs.databases.map((d) => d.name);
+          else problems.push("listDatabases sin permiso o sin datos");
         } catch (e) { problems.push("listDatabases falló"); }
+        const leftover = names.includes(T);
         // La temporal sobrante (si la hay) se borra antes de restaurar: no cuenta.
         let used = 0;
         for (const n of names) {
           if (["admin", "local", "config", T].includes(n)) continue;
-          used += dbBytes(n);
+          used += dbBytes(conn, n, problems);
         }
-        const need = dbBytes(P);
+        const need = dbBytes(conn, P, problems);
         if (!names.includes(P) && !problems.length) problems.push("la base de producción no aparece en listDatabases");
         const limitMb = toBytes(process.env.NV_LIMIT_MB);
         if (Number.isNaN(limitMb) || limitMb <= 0) problems.push("NV_CLUSTER_LIMIT_MB no válido");
-        const limit = limitMb * 1048576;
+        const limit = limitMb * MB;
         const reliable = !problems.length && Number.isFinite(used) && Number.isFinite(need) && need > 0;
         if (reliable) {
           print("ESPACIO usado=" + mb(used) + " necesita=" + mb(need) + " limite=" + mb(limit) + " (storageSize+indexSize)");
@@ -175,15 +178,27 @@ run_mongosh() {
           print("AVISO: se sigue sin comprobar el espacio (NV_SKIP_SPACE_CHECK=1)");
         }
         if (leftover) { guard(); tmp.dropDatabase(); print("RESTO borrado " + T); }
-      } else if (MODE === "counts") {
-        for (const c of process.env.NV_COLLECTIONS.split(" ")) {
+      };
+
+      const counts = (prod, tmp) => {
+        for (const c of String(process.env.NV_COLLECTIONS || "").split(" ").filter(Boolean)) {
           print("COUNT " + c + " " + prod.getCollection(c).countDocuments({}) + " " + tmp.getCollection(c).countDocuments({}));
         }
-      } else if (MODE === "drop") {
+      };
+
+      const dropTmp = (tmp) => {
         guard();
         tmp.dropDatabase();
         print("BORRADA " + T);
-      }
+      };
+
+      guard();
+      const conn = new Mongo(process.env.NV_MONGO_URI);
+      const prod = conn.getDB(P), tmp = conn.getDB(T);
+      if (MODE === "precheck") precheck(conn, tmp);
+      else if (MODE === "counts") counts(prod, tmp);
+      else if (MODE === "drop") dropTmp(tmp);
+      else throw new Error("modo desconocido");
     ' 2>&1 | nv_redact
   return "${PIPESTATUS[0]}"
 }
