@@ -224,9 +224,18 @@ function isLevelFullyCompleted(level) {
   return missions.every((mission) => isMissionEffectivelyCompleted(mission));
 }
 
+/**
+ * Nivel SUPERADO: premio canjeado, o premio reservado (completado, pero el
+ * usuario aún no puede canjearlo: menor sin premio para menores o sin fecha de
+ * nacimiento). Un nivel superado queda congelado y no bloquea el siguiente.
+ */
+function isLevelPassed(level) {
+  return !!level && (level.rewardRedeemed === true || level.rewardReserved === true);
+}
+
 function shouldBlockLevelUntilRewardRedeemed(level) {
   if (!level) return false;
-  return isLevelFullyCompleted(level) && level.rewardRedeemed !== true;
+  return isLevelFullyCompleted(level) && !isLevelPassed(level);
 }
 
 function applyRewardGating(progress) {
@@ -706,7 +715,7 @@ function syncMissionWithTemplate(existingMission, templateMission, missionIndex 
 function syncLevelWithTemplate(existingLevel, templateLevel, levelIndex = 0) {
   const existingMissions = Array.isArray(existingLevel?.missions) ? existingLevel.missions : [];
   const templateMissions = Array.isArray(templateLevel.missions) ? templateLevel.missions : [];
-  const keepCompleted = existingLevel?.rewardRedeemed === true;
+  const keepCompleted = isLevelPassed(existingLevel); // canjeado o reservado
 
   // Emparejar el progreso con la plantilla: 1) por CLAVE; 2) si no, con una
   // misión del MISMO TIPO de este nivel que no se haya llevado otra; 3) si no,
@@ -766,6 +775,10 @@ function syncLevelWithTemplate(existingLevel, templateLevel, levelIndex = 0) {
     // Qué premio se dio (M1): se conserva al sincronizar con las plantillas
     rewardGiven: existingLevel?.rewardGiven || null,
     rewardGivenTitle: existingLevel?.rewardGivenTitle || '',
+    // Premio reservado: se conserva al sincronizar con las plantillas
+    rewardReserved: existingLevel?.rewardReserved === true,
+    rewardReservedAt: existingLevel?.rewardReservedAt || null,
+    rewardReservedReason: existingLevel?.rewardReservedReason || null,
     status: nextStatus,
     active: templateLevel.active !== false,
     visibleInApp: templateLevel.visibleInApp !== false,
@@ -842,7 +855,7 @@ function syncProgressWithTemplates(progress, templates) {
 
 function unlockNextLevel(progress, completedLevelNumber) {
   const completedLevel = findLevel(progress, completedLevelNumber);
-  if (completedLevel && completedLevel.rewardRedeemed !== true) {
+  if (completedLevel && !isLevelPassed(completedLevel)) {
     progress.currentLevel = Number(completedLevelNumber);
     progress.currentRewardTitle = completedLevel.reward?.title || '';
     return;
@@ -933,8 +946,9 @@ function syncCounterBasedMissions(progress, userDoc = null) {
     if (!level || !Array.isArray(level.missions)) continue;
     // Premio ya cobrado: el nivel queda congelado. Dejar de seguir a alguien
     // nunca revierte su misión, el nivel ni el premio (antes sí: el usuario
-    // volvía a un nivel ya canjeado y no podía volver a canjearlo).
-    if (level.rewardRedeemed === true) continue;
+    // volvía a un nivel ya canjeado y no podía volver a canjearlo). Igual con
+    // un premio reservado.
+    if (isLevelPassed(level)) continue;
 
     for (const mission of level.missions) {
       if (!mission || mission.active === false) continue;
@@ -1215,16 +1229,22 @@ async function withAccumulatedApplied(progress, userId, clubId) {
      - si no, con minorsAllowed: true  -> ve y canjea el normal
      - si no                           -> premio no disponible
        (rewardUnavailableForMinors, sin el título del normal). Canjear ->
-       403 promotion_age_restricted, y el nivel completado se cierra SIN
-       premio (rewardGiven 'none') para que pase al siguiente.
+       403 promotion_age_restricted.
+   Un nivel NUNCA se cierra sin premio: completado y sin premio disponible,
+   el premio queda RESERVADO (rewardReserved, motivo minor_no_reward o
+   no_birthdate) y el usuario pasa al siguiente. El premio se puede canjear
+   desde cualquier nivel en cuanto el club añada un premio para menores (o lo
+   marque como apto) o el usuario cumpla 18 (se calcula al consultarlo).
+   Los niveles cerrados antes así (rewardGiven 'none') se reabren con
+   scripts/reopenClosedMinorLevels.js.
    Cada canje guarda qué premio se dio (rewardGiven / rewardGivenTitle).
    ONBOARDING_ENFORCED:
      false  como un adulto
      log    como un adulto, pero se registra lo que habría cambiado
      true   lo de arriba
    Sin fecha de nacimiento: con true se trata como menor para el premio (no
-   se puede demostrar que no lo es), pero sus niveles NUNCA se cierran sin
-   premio (al completar el alta puede resultar adulto). Clubs: nunca.
+   se puede demostrar que no lo es); su premio queda reservado (no_birthdate)
+   y, si al completar el alta resulta adulto, lo canjea. Clubs: nunca.
 ------------------------------------------------------------------- */
 
 /** Premio de un nivel para un menor: { kind: 'minor' | 'standard' | 'none', reward }. */
@@ -1263,14 +1283,25 @@ function minorRewardContext(req, user, templates) {
   return { status, byLevel };
 }
 
+/** Motivo del premio reservado para este usuario: 'minor_no_reward' | 'no_birthdate'. */
+function reservedReasonFor(ctx) {
+  return ctx && ctx.status === 'unknown' ? 'no_birthdate' : 'minor_no_reward';
+}
+
 /**
  * Nivel tal como se le enseña al usuario (`out`, la salida ya construida):
- *  - cerrado sin premio (rewardGiven 'none'): no cuenta como canjeado
- *    (rewardRedeemed false, rewardSkipped true)
+ *  - cerrado sin premio antes de existir la reserva (rewardGiven 'none'): no
+ *    cuenta como canjeado (rewardRedeemed false, rewardSkipped true)
  *  - vista de menor (ctx): el premio de menores (isMinorReward) o ninguno
  *    (rewardUnavailableForMinors, reward null, no se puede canjear).
+ *  - premio reservado: rewardReserved true + rewardReservedReason mientras no
+ *    se pueda canjear; si ya se puede (adulto, o el club añadió premio para
+ *    menores), rewardReserved false y canRedeemReward true.
  */
 function applyRewardView(ctx, out) {
+  const storedReserved = out.rewardReserved === true && out.rewardRedeemed !== true;
+  out.rewardReserved = false;
+  out.rewardReservedReason = null;
   if (out.rewardGiven === 'none') {
     out.rewardRedeemed = false;
     out.rewardSkipped = true;
@@ -1281,7 +1312,13 @@ function applyRewardView(ctx, out) {
   out.reward = r.reward;
   out.isMinorReward = r.kind === 'minor';
   out.rewardUnavailableForMinors = r.kind === 'none';
-  if (r.kind === 'none') out.canRedeemReward = false;
+  if (r.kind === 'none') {
+    out.canRedeemReward = false;
+    if (storedReserved) {
+      out.rewardReserved = true;
+      out.rewardReservedReason = reservedReasonFor(ctx);
+    }
+  }
   return out;
 }
 
@@ -1295,19 +1332,27 @@ function applyRewardView(ctx, out) {
  */
 function canRedeemLevel(level, currentLevel) {
   if (!level || level.rewardRedeemed === true) return false;
+  if (level.rewardReserved === true) return true; // completado; applyRewardView decide si ya se puede
   if (Number(level.levelNumber || 0) === Number(currentLevel || 0)) return Number(level.progress || 0) >= 1;
   return isLevelFullyCompleted(level);
 }
 
-/** Premios pendientes de canjear de TODOS los niveles (salida ya construida con applyRewardView). */
+/**
+ * Premios pendientes de TODOS los niveles (salida ya construida con applyRewardView):
+ *  - canjeables ya: reserved false, reason null
+ *  - reservados (aún no se pueden canjear): reserved true, reason
+ *    'minor_no_reward' | 'no_birthdate' (la app los enseña como «Premio guardado»)
+ */
 function pendingRewardsOf(levelsOut) {
   return (levelsOut || [])
-    .filter((l) => l && l.canRedeemReward === true)
+    .filter((l) => l && (l.canRedeemReward === true || l.rewardReserved === true))
     .map((l) => ({
       levelNumber: Number(l.levelNumber),
       levelTitle: l.title || '',
       reward: l.reward || null,
       isMinorReward: l.isMinorReward === true,
+      reserved: l.rewardReserved === true,
+      reason: l.rewardReserved === true ? l.rewardReservedReason || null : null,
     }));
 }
 
@@ -1317,6 +1362,7 @@ function markRewardGiven(level, kind, title) {
   level.rewardRedeemedAt = now();
   level.rewardGiven = kind;
   level.rewardGivenTitle = kind === 'none' ? '' : String(title || '');
+  level.rewardReserved = false; // un premio reservado deja de estarlo al canjearlo
   level.updatedAt = now();
 }
 
@@ -1370,29 +1416,35 @@ async function syncAfterLevelOpened(progress, userId, clubId) {
 }
 
 /**
- * Menor (con fecha de nacimiento) con el nivel actual completado y sin premio
- * para menores: el nivel se cierra SIN premio (rewardGiven 'none') y pasa al
- * siguiente, como tras un canje. Repite si el siguiente queda completado y
- * tampoco tiene premio para menores. -> { progress, closed: [levelNumber] }
+ * Menor (o sin fecha de nacimiento) con el nivel actual completado y sin premio
+ * disponible para él: el nivel NO se cierra sin premio. El premio queda
+ * RESERVADO (rewardReserved, motivo minor_no_reward / no_birthdate) y pasa al
+ * siguiente. Repite si el siguiente queda completado en las mismas
+ * condiciones. -> { progress, reserved: [levelNumber] }
  */
-async function closeLevelsWithoutMinorReward(ctx, progress, userId, clubId) {
-  const closed = [];
-  if (!ctx || ctx.status !== 'minor') return { progress, closed };
+async function reserveLevelsWithoutMinorReward(ctx, progress, userId, clubId) {
+  const reserved = [];
+  if (!ctx) return { progress, reserved };
   for (let guard = 0; guard < 100; guard++) {
     const level = findLevel(progress, progress.currentLevel);
-    if (!level || level.rewardRedeemed === true) break;
+    if (!level || isLevelPassed(level)) break;
     if (computeLevelProgress(level) < 1 || !isLevelFullyCompleted(level)) break;
     if (rewardForMinor(ctx.byLevel.get(Number(level.levelNumber))).kind !== 'none') break;
 
-    markRewardGiven(level, 'none', '');
+    level.status = 'completed';
+    level.completedAt = level.completedAt || now();
+    level.rewardReserved = true;
+    level.rewardReservedAt = now();
+    level.rewardReservedReason = reservedReasonFor(ctx);
+    level.updatedAt = now();
     openNextLevel(progress, level);
     refreshCurrentSnapshot(progress);
     progress.lastActivityAt = now();
     await progress.save();
-    closed.push(Number(level.levelNumber));
+    reserved.push(Number(level.levelNumber));
     progress = await syncAfterLevelOpened(progress, userId, clubId);
   }
-  return { progress, closed };
+  return { progress, reserved };
 }
 
 exports.getMyPromotions = async (req, res) => {
@@ -1442,10 +1494,11 @@ exports.getMyPromotions = async (req, res) => {
     }
 
       // Menores (M1): todos los niveles; el premio es el de menores o ninguno.
-      // Un nivel completado sin premio para menores se cierra y pasa al siguiente.
+      // Un nivel completado sin premio para menores queda con el premio
+      // reservado y pasa al siguiente (nunca se cierra sin premio).
       const ageCtx = clubId ? minorRewardContext(req, mongoUser, templates) : null;
       if (ageCtx) {
-        doc = (await closeLevelsWithoutMinorReward(ageCtx, doc, mongoUser._id, clubId)).progress;
+        doc = (await reserveLevelsWithoutMinorReward(ageCtx, doc, mongoUser._id, clubId)).progress;
       }
       const currentRewardTitle = ageCtx
         ? (rewardForMinor(ageCtx.byLevel.get(Number(doc.currentLevel || 1)), { title: doc.currentRewardTitle }).reward?.title || '')
@@ -1468,6 +1521,8 @@ exports.getMyPromotions = async (req, res) => {
             // Qué premio se dio (M1): 'standard' | 'minor' | 'none' | null
             rewardGiven: level.rewardGiven || null,
             rewardGivenTitle: level.rewardGivenTitle || '',
+            // Premio reservado (applyRewardView lo deja en true solo si aún no se puede canjear)
+            rewardReserved: level.rewardReserved === true,
             canRedeemReward: canRedeemLevel(level, doc.currentLevel),
             missions: Array.isArray(level.missions)
               ? level.missions
@@ -1566,10 +1621,11 @@ exports.getClubLevelsForUser = async (req, res) => {
     progress = await withAccumulatedApplied(progress, mongoUser._id, clubId);
 
     // Menores (M1): todos los niveles; el premio es el de menores o ninguno.
-    // Un nivel completado sin premio para menores se cierra y pasa al siguiente.
+    // Un nivel completado sin premio para menores queda con el premio
+    // reservado y pasa al siguiente (nunca se cierra sin premio).
     const ageCtx = minorRewardContext(req, mongoUser, templates);
     if (ageCtx) {
-      progress = (await closeLevelsWithoutMinorReward(ageCtx, progress, mongoUser._id, clubId)).progress;
+      progress = (await reserveLevelsWithoutMinorReward(ageCtx, progress, mongoUser._id, clubId)).progress;
     }
 
     const levelsOut = Array.isArray(progress.levels)
@@ -2007,6 +2063,69 @@ function redeemLevelsView(ageCtx, view) {
   return { levels, pendingRewards: pendingRewardsOf(levels) };
 }
 
+/**
+ * Canje del premio de un nivel que NO es el actual: completado (o con el premio
+ * reservado) y sin canjear. Mismas reglas de menores (403 si aún no hay premio
+ * para él: sigue reservado), sin abrir otro nivel ni mover el actual. Misma
+ * respuesta que el canje del actual.
+ */
+async function redeemOtherLevelReward(req, res, { progress, level, clubId, mongoUser, freshUserDoc, templates }) {
+  if (!level) {
+    return res.status(404).json({ ok: false, error: 'level_not_found', message: 'Nivel no encontrado' });
+  }
+  if (level.rewardRedeemed === true) {
+    return res.status(409).json({ ok: false, error: 'reward_already_redeemed', message: 'Ya has canjeado el premio de este nivel' });
+  }
+  if (level.rewardReserved !== true && !isLevelFullyCompleted(level)) {
+    return res.status(400).json({ ok: false, error: 'level_not_completed', message: 'Todavía no has completado este nivel' });
+  }
+
+  const ageCtx = minorRewardContext(req, freshUserDoc || mongoUser, templates);
+  const given = ageCtx
+    ? rewardForMinor(ageCtx.byLevel.get(Number(level.levelNumber)), level.reward)
+    : { kind: 'standard', reward: level.reward };
+  if (given.kind === 'none') {
+    return res.status(403).json({
+      ok: false,
+      error: 'promotion_age_restricted',
+      message: 'El premio de este nivel no está disponible para menores de 18 años',
+      reason: reservedReasonFor(ageCtx),
+      reserved: level.rewardReserved === true,
+    });
+  }
+
+  markRewardGiven(level, given.kind, given.reward?.title || '');
+  refreshCurrentSnapshot(progress);
+  progress.lastActivityAt = now();
+  await progress.save();
+
+  const clubDoc = ClubModel && clubId ? await ClubModel.findById(clubId).lean() : null;
+  await createPromotionNotification({
+    userId: mongoUser._id,
+    type: 'promotion_reward_claimed',
+    clubId,
+    clubName: clubDoc ? pickClubName(clubDoc) : null,
+    previewImage: pickClubAvatar(clubDoc),
+    meta: {
+      levelNumber: level.levelNumber,
+      rewardTitle: level.rewardGivenTitle || '',
+      rewardGiven: level.rewardGiven,
+    },
+  });
+
+  return res.json({
+    ok: true,
+    clubId,
+    currentLevel: progress.currentLevel,
+    currentProgress: progress.currentProgress,
+    redeemedLevelNumber: level.levelNumber,
+    redeemedAt: level.rewardRedeemedAt,
+    rewardGiven: level.rewardGiven,
+    rewardGivenTitle: level.rewardGivenTitle,
+    ...redeemLevelsView(ageCtx, progress),
+  });
+}
+
 exports.redeemCurrentLevelReward = async (req, res) => {
   try {
     const { clubId } = req.params;
@@ -2039,25 +2158,43 @@ exports.redeemCurrentLevelReward = async (req, res) => {
     syncCounterBasedMissions(progress, freshUserDoc);
     applyRewardGating(progress);
 
+    // Premio de OTRO nivel (p. ej. uno reservado que ya se puede canjear):
+    // levelNumber en el cuerpo o en la query. Sin levelNumber, o con el actual,
+    // como siempre.
+    const rawLevel = req.body?.levelNumber ?? req.query?.levelNumber;
+    const requestedLevel = rawLevel === undefined || rawLevel === null || rawLevel === '' ? null : Number(rawLevel);
+    if (requestedLevel !== null && !Number.isInteger(requestedLevel)) {
+      return res.status(400).json({ ok: false, error: 'invalid_level_number', message: 'Nivel no válido' });
+    }
+    if (requestedLevel !== null && requestedLevel !== Number(progress.currentLevel)) {
+      return redeemOtherLevelReward(req, res, {
+        progress, level: findLevel(progress, requestedLevel), clubId, mongoUser, freshUserDoc, templates,
+      });
+    }
+
     const level = findLevel(progress, progress.currentLevel);
     if (!level) {
       return res.status(404).json({ ok: false, error: 'level_not_found', message: 'Nivel no encontrado' });
     }
 
     // Menores (M1): el premio de menores, el normal si el nivel es apto, o
-    // ninguno -> 403; si el nivel ya está completado, se cierra sin premio y
-    // pasa al siguiente (skippedLevelNumbers / currentLevel en la respuesta).
+    // ninguno -> 403; si el nivel ya está completado, su premio queda
+    // reservado y pasa al siguiente (reservedLevelNumbers / currentLevel; también
+    // skippedLevelNumbers, que la app usa para decir «has pasado al nivel N»).
     const ageCtx = minorRewardContext(req, freshUserDoc || mongoUser, templates);
     const given = ageCtx
       ? rewardForMinor(ageCtx.byLevel.get(Number(level.levelNumber)), level.reward)
       : { kind: 'standard', reward: level.reward };
     if (given.kind === 'none') {
-      const { progress: after, closed } = await closeLevelsWithoutMinorReward(ageCtx, progress, mongoUser._id, clubId);
+      const { progress: after, reserved } = await reserveLevelsWithoutMinorReward(ageCtx, progress, mongoUser._id, clubId);
       return res.status(403).json({
         ok: false,
         error: 'promotion_age_restricted',
         message: 'El premio de este nivel no está disponible para menores de 18 años',
-        ...(closed.length ? { skippedLevelNumbers: closed, currentLevel: after.currentLevel } : {}),
+        reason: reservedReasonFor(ageCtx),
+        ...(reserved.length
+          ? { reservedLevelNumbers: reserved, skippedLevelNumbers: reserved, currentLevel: after.currentLevel }
+          : {}),
       });
     }
 

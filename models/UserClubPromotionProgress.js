@@ -96,6 +96,15 @@ const LevelProgressSchema = new Schema(
     // null: sin canjear, o canjeado antes de M1 (fue el normal).
     rewardGiven: { type: String, default: null },
     rewardGivenTitle: { type: String, default: '' },
+
+    // Premio RESERVADO: nivel completado cuyo premio este usuario aún no puede
+    // canjear (menor sin premio para menores, o sin fecha de nacimiento). El
+    // nivel nunca se cierra sin premio: queda superado (pasa al siguiente) y el
+    // premio guardado, canjeable desde cualquier nivel en cuanto el club añada
+    // un premio para menores o el usuario cumpla 18. Al canjearlo vuelve a false.
+    rewardReserved: { type: Boolean, default: false },
+    rewardReservedAt: { type: Date, default: null },
+    rewardReservedReason: { type: String, default: null }, // 'minor_no_reward' | 'no_birthdate'
   },
   { _id: false }
 );

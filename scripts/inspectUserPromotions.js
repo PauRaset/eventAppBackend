@@ -110,7 +110,8 @@ async function main() {
       console.log(
         `    premio «${(l.reward && l.reward.title) || ""}» · canjeado=${l.rewardRedeemed === true ? "sí" : "no"}` +
           ` (${fmt(l.rewardRedeemedAt)}) · rewardGiven=${l.rewardGiven || "-"}` +
-          (l.rewardGivenTitle ? ` «${l.rewardGivenTitle}»` : "")
+          (l.rewardGivenTitle ? ` «${l.rewardGivenTitle}»` : "") +
+          ` · reservado=${l.rewardReserved === true ? `sí (${l.rewardReservedReason || "-"}, ${fmt(l.rewardReservedAt)})` : "no"}`
       );
       console.log(`    menores: ${minorRule}`);
       for (const m of missions) {

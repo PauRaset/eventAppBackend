@@ -741,13 +741,18 @@ function allMissionsCompleted(level) {
   return missions.every((m) => m.status === "completed");
 }
 
+/** Nivel superado: premio canjeado o reservado (promotionsController.isLevelPassed). */
+function isLevelPassed(level) {
+  return !!level && (level.rewardRedeemed === true || level.rewardReserved === true);
+}
+
 function unlockNextLevel(progress, completedLevelNumber) {
   // Igual que promotionsController: el siguiente nivel no se abre hasta canjear
   // el premio de este (lo abre redeemCurrentLevelReward). Antes se abría aquí y
   // el controlador lo volvía a bloquear al leer, mientras tanto currentLevel
   // apuntaba a un nivel no alcanzado.
   const completed = (progress.levels || []).find((l) => Number(l.levelNumber) === Number(completedLevelNumber));
-  if (completed && completed.rewardRedeemed !== true) {
+  if (completed && !isLevelPassed(completed)) {
     progress.currentLevel = Number(completedLevelNumber);
     progress.currentRewardTitle = completed.reward?.title || "";
     return;
@@ -1110,7 +1115,7 @@ async function computeAccumulatedCounts({ userId, clubKey }) {
  * se completa en cuanto el nivel se desbloquea y se sincroniza.
  */
 function applyAccumulatedCountsToLevel(level, counts) {
-  if (level.rewardRedeemed === true) return; // premio cobrado: nunca se revierte
+  if (isLevelPassed(level)) return; // premio cobrado o reservado: nunca se revierte
 
   for (const m of level.missions || []) {
     if (!ACCUMULATED_MISSION_TYPES.has(m.type)) continue;
@@ -1213,9 +1218,9 @@ async function syncAccumulatedMissionsOnce({ userId, clubKey, eventId, dryRun = 
 
   // Vuelta atrás: un nivel completado SIN canjear cuyas misiones ya no se
   // cumplen (asistencia desmarcada, reembolso) vuelve a en curso y su premio
-  // deja de estar disponible. Un nivel canjeado nunca se toca.
+  // deja de estar disponible. Un nivel canjeado (o con el premio reservado) nunca se toca.
   for (const lvl of progress.levels || []) {
-    if (lvl.rewardRedeemed === true) continue;
+    if (isLevelPassed(lvl)) continue;
     if (lvl.status === "completed" && !allMissionsCompleted(lvl)) {
       lvl.status = "in_progress";
       lvl.completedAt = null;
