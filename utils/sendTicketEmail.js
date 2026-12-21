@@ -3,6 +3,8 @@ const sgMail = require('@sendgrid/mail');
 const { buildTicketPdf } = require('./buildTicketPdf');
 const { redact } = require('./logRedact'); // emails y teléfonos fuera de los logs
 const { t } = require('./i18n'); // textos en es/ca/en/fr; nunca lanza y vuelve al español
+const { buildTicketEmailHtml } = require('./ticketEmailTemplate'); // HTML del email (diseño de la app)
+const { buildTicketPresentation } = require('./ticketPresentation');
 
 // Validación de credenciales en arranque (para fallar pronto en prod)
 if (!process.env.SENDGRID_API_KEY) {
@@ -49,6 +51,9 @@ sgMail.setApiKey(process.env.SENDGRID_API_KEY);
  * @param {string} [opts.ticketTheme]     Tema/plantilla (ej: "default", "clubX")
  * @param {string} [opts.language]        Idioma del email y del PDF (Order.language): es | ca | en | fr.
  *                                        Sin él o desconocido: español (el texto de siempre).
+ * @param {Object} [opts.presentation]    Lo que se enseña en el HTML y el PDF (utils/ticketPresentation):
+ *                                        fecha larga, club, dirección, tramo, lista, edad, resumen del
+ *                                        pedido… Sin él, se pinta con los datos sueltos de arriba.
  */
 async function sendTicketEmail({
   to,
@@ -70,6 +75,7 @@ async function sendTicketEmail({
   // Solo para los logs: la orden se identifica por su id (nunca el email)
   orderId = '',
   language,
+  presentation = null,
 }) {
   // Textos del idioma de la orden (t: idioma desconocido o clave sin texto -> español)
   const L = (key, params) => t(language, `email.ticket.${key}`, params);
@@ -99,6 +105,31 @@ async function sendTicketEmail({
   // Para texto/preview usamos el primero
   const first = normalizedTickets[0];
 
+  // Lo que se enseña (HTML y PDF). Sin presentación (llamadas antiguas), con los
+  // datos sueltos: título, club, fecha, lugar y seriales.
+  const view = presentation && typeof presentation === 'object'
+    ? {
+        ...presentation,
+        tickets: normalizedTickets.map((tk, i) => ({
+          ...((presentation.tickets || [])[i] || {}),
+          serial: tk.serial,
+          n: i + 1,
+          total: normalizedTickets.length,
+        })),
+      }
+    : {
+        ...buildTicketPresentation({ order: null, event: null, tickets: normalizedTickets, language, clubName }),
+        eventTitle: eventTitle || '',
+        eventDateLong: eventDate || '',
+        address: venue || '',
+        mapsUrl: '',
+        summary: null,
+        orderId: orderId ? String(orderId) : '',
+      };
+  if (!presentation) {
+    view.tickets = view.tickets.map((tk, i) => ({ ...tk, tierName: normalizedTickets[i].seatLabel || '', holderName: buyerName || '' }));
+  }
+
   // Sin el destinatario: la orden por su id
   console.log('[sendTicketEmail] order=', orderId ? String(orderId) : '-');
   console.log('[sendTicketEmail] eventTitle=', eventTitle, 'clubName=', clubName);
@@ -124,6 +155,7 @@ async function sendTicketEmail({
       buyerName,
       ticketTheme: themeName,
       language,
+      presentation: view,
 
       // Logo opcional para el tema clubX (si existe en ENV)
       brandLogoPath: themeName === 'clubX' ? (process.env.CLUBX_TICKET_LOGO_PATH || '').trim() : '',
@@ -140,13 +172,7 @@ async function sendTicketEmail({
   const qrAsBase64 = first.qrPngBuffer.toString('base64');
   const pdfAsBase64 = pdfBuffer.toString('base64');
 
-  const safeTitle = escapeHtml(eventTitle);
-  const safeVenue = escapeHtml(venue);
-  const safeSerial = escapeHtml(first.serial);
-  const safeBuyer = escapeHtml(buyerName || '');
-  const safeDate  = escapeHtml(eventDate || '');
-  const safeClub  = escapeHtml(clubName || '');
-  const safeSeat  = escapeHtml(first.seatLabel || '');
+  const safeClub  = escapeHtml(clubName || ''); // asunto (igual que siempre)
 
   // «Tu entrada» / «Tu (3) entradas» (en español, el asunto de siempre)
   const qtyText = normalizedTickets.length > 1
@@ -154,44 +180,8 @@ async function sendTicketEmail({
     : L('subject_one');
   const subject = `🎟️ ${safeClub ? safeClub + ' — ' : ''}${qtyText}: ${eventTitle}${eventDate ? ' · ' + eventDate : ''}`;
 
-  const html = `
-  <div style="background:#0b0f19;padding:24px;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#e5e7eb;">
-    <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%" style="max-width:680px;margin:0 auto;background:#0d1220;border:1px solid #1e293b;border-radius:14px;overflow:hidden">
-      <tr>
-        <td style="padding:22px 22px 10px;border-bottom:1px solid #1e293b;">
-          <div style="font-size:13px;color:#93a4bf;letter-spacing:.04em;">NIGHTVIBE • TICKET</div>
-          <h1 style="margin:6px 0 0;font-size:22px;line-height:1.25;color:#f1f5f9">${safeTitle}</h1>
-          ${safeClub ? `<div style="margin-top:8px;display:inline-block;padding:4px 10px;border-radius:999px;background:rgba(0,229,255,.12);color:#00e5ff;font-size:11px;letter-spacing:.03em">${safeClub.toUpperCase()}</div>` : ''}
-          ${safeDate ? `<div style="margin-top:4px;color:#cbd5e1">${safeDate}</div>` : ''}
-          ${safeVenue ? `<div style="margin-top:2px;color:#9fb0c9">${safeVenue}</div>` : ''}
-        </td>
-      </tr>
-
-      <tr>
-        <td style="padding:18px 22px 8px;">
-          ${safeBuyer ? `<div style="margin-bottom:8px"><b style="color:#e5e7eb">${L('buyer')}</b> <span style="color:#cbd5e1">${safeBuyer}</span></div>` : ``}
-          ${safeSeat ? `<div style="margin-bottom:8px"><b style="color:#e5e7eb">${L('seat')}</b> <span style="color:#cbd5e1">${safeSeat}</span></div>` : ``}
-          <div style="margin-bottom:10px"><b style="color:#e5e7eb">${L('serial')}</b> <span style="color:#cbd5e1">${safeSerial}</span></div>
-          <div style="margin:12px 0 18px;color:#93a4bf;font-size:13px">${L('show_qr')}</div>
-
-          <!--<div style="text-align:center;padding:18px;background:#0b0f19;border:1px solid #1e293b;border-radius:12px">
-            <img src="cid:qrimg" width="240" height="240" alt="QR Entrada" style="display:inline-block;border-radius:10px" />
-          </div>-->
-
-          <div style="margin-top:18px;color:#9fb0c9;font-size:12px;line-height:1.5">
-            ${L('open_attachment', { file: '<b>ticket.pdf</b>' })}
-          </div>
-        </td>
-      </tr>
-
-      <tr>
-        <td style="padding:16px 22px;border-top:1px solid #1e293b;color:#93a4bf;font-size:12px">
-          ${L('sent_to', { email: `<span style="color:#cbd5e1">${escapeHtml(to)}</span>` })}
-        </td>
-      </tr>
-    </table>
-  </div>
-  `;
+  // HTML con el diseño de la app (utils/ticketEmailTemplate); el QR va en el PDF adjunto
+  const html = buildTicketEmailHtml({ p: view, language, subject, fileName: 'ticket.pdf' });
 
   const text = `${L('text_title')}
 ${clubName ? L('text_club') + ' ' + clubName + '\n' : ''}${L('text_event')} ${eventTitle}

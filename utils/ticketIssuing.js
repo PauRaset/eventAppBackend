@@ -22,6 +22,8 @@ function sendTicketEmail(payload) {
   return sendTicketEmailFn(payload);
 }
 const { genSerial, makeToken } = require('./ticketToken');
+const { buildTicketPresentation } = require('./ticketPresentation'); // lo que enseñan el email y el PDF
+const { eventMinAge } = require('./eventAge');
 const {
   commitStock,
   commitTierStock,
@@ -155,6 +157,25 @@ async function issueTicketsForOrder({ order, eventId, qty, ownerUserId, email })
   return { created, tickets: [...fromBefore, ...created] };
 }
 
+/** Nombre del club para el email: Club.name (event.club) o el nombre público del creador. '' si no hay. */
+async function clubDisplayName(event) {
+  try {
+    if (!event) return '';
+    if (event.club) {
+      const Club = require('../models/Club');
+      const c = await Club.findById(event.club._id || event.club).select('name').lean();
+      if (c && c.name) return String(c.name);
+    }
+    if (event.createdBy) {
+      const User = require('../models/User');
+      const { publicDisplayName } = require('./publicName');
+      const u = await User.findById(event.createdBy._id || event.createdBy).select('entityName entName displayName username role phoneNumber').lean(); // el teléfono solo para no enseñar un nombre que lo sea
+      return u ? publicDisplayName(u) || '' : '';
+    }
+  } catch (_) { /* sin nombre */ }
+  return '';
+}
+
 // Reintentos automáticos del email (utils/ticketEmailRetry.js): primero a los
 // 2 min; los siguientes los programa el propio reintento.
 const EMAIL_RETRY_FIRST_DELAY_MS = 2 * 60 * 1000;
@@ -213,6 +234,22 @@ async function sendOrderTicketsEmail({
       ...(seatLabel ? { seatLabel } : {}),
     }));
 
+    // Solo presentación (HTML y PDF): club, dirección, tramo, lista, edad y
+    // resumen del pedido. Si falla, el email sale con los datos de siempre.
+    let presentation = null;
+    try {
+      presentation = buildTicketPresentation({
+        order,
+        event: freshEvt,
+        tickets,
+        language,
+        clubName: clubName || (await clubDisplayName(freshEvt)),
+        minAge: freshEvt ? eventMinAge(freshEvt) : null,
+      });
+    } catch (presErr) {
+      console.warn(`[${logTag}] email sin presentación completa:`, presErr?.message || presErr);
+    }
+
     // Sin el email: la orden por su id
     console.log(`[${logTag}] sending ticket email · order=`, String(order._id), 'qty=', list.length);
 
@@ -237,6 +274,7 @@ async function sendOrderTicketsEmail({
         // Idioma de la orden (Order.language; sin él, español): también en el
         // reintento automático y en el reenvío, que pasan por aquí con la orden
         language,
+        presentation,
       },
       { logTag, attempts }
     );

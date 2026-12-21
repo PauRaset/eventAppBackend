@@ -321,6 +321,8 @@ app.use((err, req, _res, next) => {
   return next(err);
 });
 app.use("/uploads", express.static(path.join(__dirname, "uploads")));
+// Imágenes de marca (logo del email de entradas): /brand/nightvibe-logo.png
+app.use("/brand", express.static(path.join(__dirname, "public", "brand"), { maxAge: "7d", fallthrough: false }));
 
 // ===== MongoDB =====
 mongoose
