@@ -158,9 +158,15 @@ El script:
 
    Con `NV_TEST_ENV_FILE` lee el nombre de la base de test de su `.env` y la
    protege; de esa URI solo usa el nombre. También vale `NV_TEST_DB=<nombre>`.
-3. Comprueba que cabe en el clúster. Atlas Flex tiene un límite de 5 GB de datos
-   sin comprimir más índices, entre todas las bases, y la temporal ocupa lo
-   mismo que producción.
+3. Comprueba que cabe en el clúster: la temporal ocupa lo mismo que producción
+   y Atlas Flex tiene un límite de 5 GB entre todas las bases. Suma
+   `storageSize + indexSize` de `dbStats` (scale 1) de todas las bases, le
+   añade lo de producción y exige que quede por debajo del 90 % del límite.
+   Si esos datos no se pueden leer de forma fiable (sin permiso, campos que
+   faltan o valores absurdos), **no se inventa un número**: avisa y para. Mira
+   el uso del clúster en Atlas (*Metrics* / tamaño de datos) y, si producción
+   cabe otra vez, repite con `NV_SKIP_SPACE_CHECK=1`. Un cálculo fiable que no
+   cabe sigue siendo error aunque pongas esa variable.
 4. Restaura con
    `--nsInclude=<prod>.* --nsFrom=<prod>.* --nsTo=<prod>_restorecheck.*`, sin
    `--drop`.
@@ -311,4 +317,5 @@ nv_cleanup_tmp
 | `NV_TEST_ENV_FILE` / `NV_TEST_DB` | — | base de test que la comprobación protege |
 | `NV_PROTECTED_DBS` | — | otras bases protegidas (separadas por comas) |
 | `NV_CLUSTER_LIMIT_MB` | `5120` | almacenamiento máximo del clúster (Flex: 5 GB) |
+| `NV_SKIP_SPACE_CHECK` | — | `1` = seguir si el espacio no se puede calcular de forma fiable |
 | `NV_MIN_RATIO` | `0.9` | mínimo restaurado/producción por colección |

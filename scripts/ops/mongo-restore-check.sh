@@ -16,7 +16,10 @@
 #
 # Ojo con Atlas Flex (límite de almacenamiento del clúster): mientras dura,
 # la temporal ocupa lo mismo que producción. Antes de empezar se comprueba que
-# cabe (NV_CLUSTER_LIMIT_MB, 5120 por defecto). Mejor en horas de poco tráfico.
+# cabe: storageSize + indexSize (dbStats, scale 1) de todas las bases + los de
+# producción <= 90 % de NV_CLUSTER_LIMIT_MB (5120 por defecto). Si esos datos
+# no se pueden leer de forma fiable, NO se inventa un número: avisa y para;
+# para seguir igualmente, NV_SKIP_SPACE_CHECK=1. Mejor en horas de poco tráfico.
 #
 # Variables opcionales:
 #   NV_ENV_FILE          .env de producción (/var/www/backend/eventAppBackend/.env)
@@ -27,6 +30,7 @@
 #   NV_TEST_DB           o el nombre de la base de test directamente
 #   NV_PROTECTED_DBS     otras bases protegidas, separadas por comas
 #   NV_CLUSTER_LIMIT_MB  almacenamiento máximo del clúster (5120 = Flex)
+#   NV_SKIP_SPACE_CHECK  1 = seguir aunque el espacio no se pueda calcular bien
 #   NV_MIN_RATIO         mínimo restaurado/producción por colección (0.9)
 #
 # Uso: scripts/ops/mongo-restore-check.sh [copia.archive.gz]
@@ -91,6 +95,7 @@ run_mongosh() {
   # $1: modo (precheck | counts | drop). Salida sin credenciales.
   NV_MONGO_URI="$BASE_URI" NV_PROD="$PROD" NV_TARGET="$TARGET" NV_PROTECTED="$PROTECTED" \
   NV_MODE="$1" NV_COLLECTIONS="$COLLECTIONS" NV_LIMIT_MB="$CLUSTER_LIMIT_MB" \
+  NV_SKIP_SPACE_CHECK="${NV_SKIP_SPACE_CHECK:-}" \
     mongosh --nodb --quiet --norc --eval '
       const P = process.env.NV_PROD, T = process.env.NV_TARGET, MODE = process.env.NV_MODE;
       const PROTECTED = process.env.NV_PROTECTED.split(",").map((s) => s.trim()).filter(Boolean);
@@ -104,21 +109,72 @@ run_mongosh() {
       const conn = new Mongo(process.env.NV_MONGO_URI);
       const prod = conn.getDB(P), tmp = conn.getDB(T);
       if (MODE === "precheck") {
-        // Atlas Flex cuenta los datos SIN comprimir (BSON) + índices de todas
-        // las bases: dataSize + indexSize de cada una (no el tamaño en disco).
-        const bytes = (st) => (st.dataSize || 0) + (st.indexSize || 0);
-        const dbs = conn.getDB("admin").adminCommand({ listDatabases: 1, nameOnly: true });
-        if (!dbs.ok) throw new Error("listDatabases no permitido");
-        let used = 0;
-        for (const d of dbs.databases) {
-          if (["admin", "local", "config", T].includes(d.name)) continue; // la temporal sobrante se borra antes
-          used += bytes(conn.getDB(d.name).stats());
+        // Espacio: storageSize + indexSize de dbStats (scale 1, en bytes) de
+        // cada base. En mongosh esos campos pueden llegar como número, Int32,
+        // Double, Long (int64) o Decimal128: «Long + Long» en JS CONCATENA
+        // texto (de ahí cifras absurdas), así que todo pasa por toBytes().
+        // Si algo no se puede leer bien, no se inventa: se avisa y solo se
+        // sigue con NV_SKIP_SPACE_CHECK=1.
+        const MAX_SANE = 1e15; // 1 PB: por encima, el dato no es fiable
+        function toBytes(v) {
+          let n = NaN;
+          if (typeof v === "number") n = v;
+          else if (typeof v === "bigint") n = Number(v);
+          else if (typeof v === "string") n = /^\s*\d+(\.\d+)?([eE][+-]?\d+)?\s*$/.test(v) ? Number(v) : NaN;
+          else if (v && typeof v === "object") {
+            if (typeof v.toNumber === "function") n = v.toNumber();              // Long
+            else if (v.$numberLong !== undefined) n = toBytes(String(v.$numberLong));
+            else if (v.$numberDecimal !== undefined) n = toBytes(String(v.$numberDecimal));
+            else if (v.$numberDouble !== undefined) n = toBytes(String(v.$numberDouble));
+            else if (v.$numberInt !== undefined) n = toBytes(String(v.$numberInt));
+            else if (v._bsontype === "Decimal128") n = toBytes(v.toString());
+            else if (typeof v.valueOf === "function" && typeof v.valueOf() === "number") n = v.valueOf(); // Int32, Double
+          }
+          return Number.isFinite(n) && n >= 0 && n <= MAX_SANE ? n : NaN;
         }
-        const need = bytes(prod.stats());
-        const limit = Number(process.env.NV_LIMIT_MB) * 1048576;
-        print("ESPACIO usado=" + (used / 1048576).toFixed(1) + "MB necesita=" + (need / 1048576).toFixed(1) + "MB limite=" + process.env.NV_LIMIT_MB + "MB");
-        if (used + need > limit * 0.9) throw new Error("sin espacio en el clúster para la temporal");
-        if (dbs.databases.some((d) => d.name === T)) { guard(); tmp.dropDatabase(); print("RESTO borrado " + T); }
+        const problems = [];
+        function dbBytes(name) {
+          let st;
+          try { st = conn.getDB(name).runCommand({ dbStats: 1, scale: 1 }); }
+          catch (e) { problems.push("dbStats de " + name + " falló"); return NaN; }
+          if (!st || st.ok !== 1 && toBytes(st.ok) !== 1) { problems.push("dbStats de " + name + " sin ok"); return NaN; }
+          const s = toBytes(st.storageSize), i = toBytes(st.indexSize);
+          if (Number.isNaN(s) || Number.isNaN(i)) { problems.push("storageSize/indexSize ilegibles en " + name); return NaN; }
+          return s + i;
+        }
+        const mb = (b) => (b / 1048576).toFixed(1) + "MB";
+        let names = [];
+        let leftover = false;
+        try {
+          const dbs = conn.getDB("admin").adminCommand({ listDatabases: 1, nameOnly: true });
+          if (dbs && dbs.ok && Array.isArray(dbs.databases)) {
+            names = dbs.databases.map((d) => d.name);
+            leftover = names.includes(T);
+          } else problems.push("listDatabases sin permiso o sin datos");
+        } catch (e) { problems.push("listDatabases falló"); }
+        // La temporal sobrante (si la hay) se borra antes de restaurar: no cuenta.
+        let used = 0;
+        for (const n of names) {
+          if (["admin", "local", "config", T].includes(n)) continue;
+          used += dbBytes(n);
+        }
+        const need = dbBytes(P);
+        if (!names.includes(P) && !problems.length) problems.push("la base de producción no aparece en listDatabases");
+        const limitMb = toBytes(process.env.NV_LIMIT_MB);
+        if (Number.isNaN(limitMb) || limitMb <= 0) problems.push("NV_CLUSTER_LIMIT_MB no válido");
+        const limit = limitMb * 1048576;
+        const reliable = !problems.length && Number.isFinite(used) && Number.isFinite(need) && need > 0;
+        if (reliable) {
+          print("ESPACIO usado=" + mb(used) + " necesita=" + mb(need) + " limite=" + mb(limit) + " (storageSize+indexSize)");
+          if (used + need > limit * 0.9) throw new Error("sin espacio en el clúster para la temporal (usado " + mb(used) + " + " + mb(need) + " > 90% de " + mb(limit) + ")");
+        } else {
+          print("AVISO: no se puede calcular el espacio del clúster de forma fiable: " + (problems.join("; ") || "datos incompletos"));
+          if (process.env.NV_SKIP_SPACE_CHECK !== "1") {
+            throw new Error("comprobación de espacio no fiable: mira el uso del clúster en Atlas y, si la base de producción cabe otra vez, repite con NV_SKIP_SPACE_CHECK=1");
+          }
+          print("AVISO: se sigue sin comprobar el espacio (NV_SKIP_SPACE_CHECK=1)");
+        }
+        if (leftover) { guard(); tmp.dropDatabase(); print("RESTO borrado " + T); }
       } else if (MODE === "counts") {
         for (const c of process.env.NV_COLLECTIONS.split(" ")) {
           print("COUNT " + c + " " + prod.getCollection(c).countDocuments({}) + " " + tmp.getCollection(c).countDocuments({}));
@@ -158,7 +214,7 @@ assert_target
 # ---- Comprobación 2 (mongosh) + espacio + restos de una comprobación anterior ----
 echo "Copia: $archive_name (hace ${age_h} h) · producción: $PROD · temporal: $TARGET"
 if ! run_mongosh precheck; then
-  fail "comprobación previa fallida (destino, permisos o espacio en el clúster)"
+  fail "comprobación previa fallida (destino, permisos o espacio; el motivo está justo encima; si es el espacio no fiable: NV_SKIP_SPACE_CHECK=1)"
 fi
 
 # ---- Restauración en la temporal ----
