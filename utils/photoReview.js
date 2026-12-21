@@ -30,9 +30,12 @@ const fallbackUnsupported = new Set();
 const TIMEOUT_MS = 30_000;
 const MAX_SIDE_PX = 1200;
 const JPEG_QUALITY = 70; // calidad media: solo es la copia que se envía
-// Por debajo de esta confianza, aprobar/rechazar por misión pasa a revisión del club
-// ("ante la duda, needs_review"). No aplica a la moderación.
+// Por debajo de esta confianza, aprobar/rechazar (misión o foto normal) pasa a
+// revisión del club ("ante la duda, needs_review"). No aplica a la moderación.
 const MIN_CONFIDENCE = 0.75;
+// Rechazo AUTOMÁTICO (misión no cumplida o foto normal que no encaja): solo con
+// al menos esta confianza; por debajo, pendiente para el club.
+const MIN_REJECT_CONFIDENCE = 0.85;
 
 // Aprobación AUTOMÁTICA (fotos de misión y fotos normales): solo si la IA
 // aprueba con al menos esta confianza (PHOTO_REVIEW_AUTO_APPROVE_MIN, por
@@ -85,6 +88,8 @@ Marca moderation = "blocked" SOLO si en la imagen aparece claramente alguno de e
 - Actos sexuales.
 - Violencia explícita, sangre o agresiones.
 - Drogas ilegales a la vista.
+- Armas a la vista.
+- Símbolos de odio.
 - Cualquier persona que aparente ser menor de edad en una situación sexual o comprometida.
 
 Estas cosas son NORMALES en una discoteca y NO son motivo de bloqueo. No las bloquees nunca por sí solas:
@@ -127,7 +132,7 @@ const OUTPUT_SCHEMA = {
     moderation: { type: 'string', enum: ['ok', 'blocked'] },
     moderationCategory: {
       type: 'string',
-      enum: ['none', 'nudity', 'sexual_act', 'violence', 'illegal_drugs', 'minor_at_risk'],
+      enum: ['none', 'nudity', 'sexual_act', 'violence', 'illegal_drugs', 'weapons', 'hate_symbols', 'minor_at_risk'],
     },
     missionResult: { type: 'string', enum: ['approved', 'rejected', 'needs_review', 'not_applicable'] },
     reason: { type: 'string' },
@@ -217,8 +222,10 @@ function interpretStatus(parsed, hasCriteria) {
   if (result !== 'approved' && result !== 'rejected') {
     return { status: 'needs_review', reason: reason || 'La IA no lo tiene claro.', confidence, moderation: 'ok' };
   }
-  // Ante la duda, needs_review: decisiones con poca confianza las revisa el club.
-  if (confidence === null || confidence < MIN_CONFIDENCE) {
+  // Ante la duda, needs_review: decisiones con poca confianza las revisa el club
+  // (un rechazo necesita más confianza que el resto: MIN_REJECT_CONFIDENCE).
+  const minConfidence = result === 'rejected' ? MIN_REJECT_CONFIDENCE : MIN_CONFIDENCE;
+  if (confidence === null || confidence < minConfidence) {
     return {
       status: 'needs_review',
       reason: `${reason || 'Resultado poco seguro.'} (confianza baja: revisión del club)`,

@@ -15,13 +15,24 @@ const PREF_BY_TYPE = {
   promotion_level_up: 'promotions',
   promotion_reward_claimed: 'promotions',
   promotion_reward: 'promotions',
-  photo_rejected: 'promotions', // foto no aceptada (de misión o normal)
+  photo_rejected: 'promotions', // foto de misión no aceptada (la normal: prefKeyFor)
 };
 const NOTIFICATION_PREF_KEYS = ['follows', 'photoReactions', 'newEventPhotos', 'promotions'];
 
+/**
+ * Preferencia que decide el push de esta notificación. Excepción por tipo:
+ * photo_rejected de una foto NORMAL (sin misión en meta) -> newEventPhotos
+ * («Fotos nuevas de tus eventos»); la de misión sigue en promotions.
+ */
+function prefKeyFor(type, notification = null) {
+  const t = String(type || '');
+  if (t === 'photo_rejected' && notification && !(notification.meta && notification.meta.missionId)) return 'newEventPhotos';
+  return PREF_BY_TYPE[t];
+}
+
 /** ¿Quiere este usuario el push de este tipo? (sin el campo guardado: sí) */
-function pushAllowedByPrefs(user, type) {
-  const key = PREF_BY_TYPE[String(type || '')];
+function pushAllowedByPrefs(user, type, notification = null) {
+  const key = prefKeyFor(type, notification);
   if (!key) return true;
   return !(user && user.notificationPrefs && user.notificationPrefs[key] === false);
 }
@@ -71,7 +82,7 @@ async function sendPushNotificationToUser(userId, notification) {
     const user = await User.findById(userId).select('fcmTokens notificationPrefs blockedUsers').lean();
 
     // La notificación dentro de la app ya está creada; aquí solo se decide el push.
-    if (!pushAllowedByPrefs(user, notification.type)) {
+    if (!pushAllowedByPrefs(user, notification.type, notification)) {
       return { ok: true, sent: 0, reason: 'disabled_by_prefs' };
     }
     // Sin push de alguien con quien hay un bloqueo (cualquier dirección)
@@ -162,6 +173,7 @@ async function sendPushNotificationToUser(userId, notification) {
 module.exports = {
   sendPushNotificationToUser,
   pushAllowedByPrefs,
+  prefKeyFor,
   PREF_BY_TYPE,
   NOTIFICATION_PREF_KEYS,
 };
