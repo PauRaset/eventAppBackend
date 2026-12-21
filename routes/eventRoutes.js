@@ -481,6 +481,36 @@ async function notifyMissionPhoto({ type, event, photo, reason = "", missionTitl
   }
 }
 
+/**
+ * «Nivel completado» (promotion_level_up, bandeja + push, en su idioma) cuando
+ * una foto aprobada completa un nivel: el mismo texto, routeTarget y meta
+ * (levelNumber, clubId, clubName) que la de approveClaim. Nunca lanza.
+ */
+async function notifyLevelCompletedByPhoto({ event, userId, clubId, levelNumber }) {
+  try {
+    if (!userId || !mongoose.isValidObjectId(String(userId))) return;
+    const text = notificationText(await languageForUser(userId), "promotion_level_up", {
+      levelNumber,
+      clubName: await clubNameForEvent(event),
+    });
+    const notification = await Notification.create({
+      user: userId,
+      type: "promotion_level_up",
+      title: text.title,
+      body: text.body,
+      routeTarget: "promotion:level_reward",
+      previewImage: null,
+      pushSent: false,
+      read: false,
+      readAt: null,
+      meta: { ...text.meta, clubId, levelNumber },
+    });
+    if (notification?._id) await sendPushNotificationToUser(userId, notification);
+  } catch (e) {
+    console.warn("[notifications] notifyLevelCompletedByPhoto failed:", e?.message || e);
+  }
+}
+
 function rawPhotoValue(entry) {
   if (!entry) return "";
   if (typeof entry === "string") return entry;
@@ -1340,7 +1370,7 @@ async function syncPromotionAfterPhotoApproved({
   missionKey = null,
   missionTitle = null,
   levelNumber = null,
-  outcome = null, // opcional: se rellena con { missionCompleted, missionTitle, levelNumber }
+  outcome = null, // opcional: se rellena con { missionCompleted, missionTitle, levelNumber, levelsCompleted }
 }) {
   // Devuelve true solo si de verdad avanzó una misión (y se guardó).
   try {
@@ -1394,6 +1424,7 @@ async function syncPromotionAfterPhotoApproved({
     }
 
     let guard = 0;
+    const levelsCompleted = []; // niveles que ESTA foto ha completado
     while (guard++ < 15) {
       const cur = (progress.levels || []).find((l) => Number(l.levelNumber) === Number(progress.currentLevel));
       if (!cur) break;
@@ -1402,6 +1433,7 @@ async function syncPromotionAfterPhotoApproved({
       if (cur.status !== "completed" && allMissionsCompleted(cur)) {
         cur.status = "completed";
         cur.completedAt = new Date();
+        levelsCompleted.push(Number(cur.levelNumber));
         unlockNextLevel(progress, cur.levelNumber);
         continue;
       }
@@ -1413,6 +1445,7 @@ async function syncPromotionAfterPhotoApproved({
     progress.lastActivityAt = new Date();
     await progress.save();
     if (outcome && completedMission) Object.assign(outcome, { missionCompleted: true, ...completedMission });
+    if (outcome) outcome.levelsCompleted = levelsCompleted;
     await syncAccumulatedIfLevelChanged({ userId, clubId, previousLevel, progress });
     return matchedMission;
   } catch (e) {
@@ -1482,6 +1515,12 @@ async function applyPhotoApprovalEffects({ req, event, photo }) {
       missionTitle: outcome.missionTitle,
       levelNumber: outcome.levelNumber,
     });
+  }
+  // «Nivel completado» si además ha completado el nivel (como approveClaim).
+  if (counted) {
+    for (const levelNumber of outcome.levelsCompleted || []) {
+      await notifyLevelCompletedByPhoto({ event, userId: uploaderId, clubId, levelNumber });
+    }
   }
 
   if (!counted) {
