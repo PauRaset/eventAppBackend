@@ -41,7 +41,7 @@ async function requireUser(req, res, next) {
 
     const token = extractIdToken(req);
     if (!token) {
-      return res.status(401).json({ message: 'Token requerido' });
+      return res.status(401).json({ error: "missing_auth_token", message: 'Token requerido' });
     }
 
     let decoded;
@@ -49,7 +49,7 @@ async function requireUser(req, res, next) {
       decoded = await admin.auth().verifyIdToken(token);
     } catch (e) {
       console.error('[notifications requireUser] token no válido:', e?.message || e, '·', tokenLogContext(req, token));
-      return res.status(401).json({ message: 'Token inválido' });
+      return res.status(401).json({ error: "invalid_token", message: 'Token inválido' });
     }
 
     // Único punto de creación (models/User.js). Fallo de BD: 503, no 401.
@@ -182,7 +182,7 @@ router.get('/', requireUser, async (req, res) => {
     });
   } catch (e) {
     console.error('[GET /notifications] error:', e);
-    return res.status(500).json({ message: 'Error cargando notificaciones' });
+    return res.status(500).json({ error: "server_error", message: 'Error cargando notificaciones' });
   }
 });
 
@@ -198,7 +198,7 @@ router.get('/unread-count', requireUser, async (req, res) => {
     return res.json({ ok: true, unreadCount });
   } catch (e) {
     console.error('[GET /notifications/unread-count] error:', e);
-    return res.status(500).json({ message: 'Error cargando contador' });
+    return res.status(500).json({ error: "server_error", message: 'Error cargando contador' });
   }
 });
 
@@ -226,7 +226,7 @@ router.put('/read-all', requireUser, async (req, res) => {
     });
   } catch (e) {
     console.error('[PUT /notifications/read-all] error:', e);
-    return res.status(500).json({ message: 'Error marcando como leídas' });
+    return res.status(500).json({ error: "server_error", message: 'Error marcando como leídas' });
   }
 });
 
@@ -236,7 +236,7 @@ router.put('/:id/read', requireUser, async (req, res) => {
     const { id } = req.params;
 
     if (!mongoose.isValidObjectId(id)) {
-      return res.status(400).json({ message: 'ID de notificación inválido' });
+      return res.status(400).json({ error: "invalid_notification_id", message: 'ID de notificación inválido' });
     }
 
     const notification = await Notification.findOneAndUpdate(
@@ -257,7 +257,7 @@ router.put('/:id/read', requireUser, async (req, res) => {
       .lean();
 
     if (!notification) {
-      return res.status(404).json({ message: 'Notificación no encontrada' });
+      return res.status(404).json({ error: "notification_not_found", message: 'Notificación no encontrada' });
     }
 
     return res.json({
@@ -266,7 +266,7 @@ router.put('/:id/read', requireUser, async (req, res) => {
     });
   } catch (e) {
     console.error('[PUT /notifications/:id/read] error:', e);
-    return res.status(500).json({ message: 'Error marcando notificación como leída' });
+    return res.status(500).json({ error: "server_error", message: 'Error marcando notificación como leída' });
   }
 });
 
@@ -276,7 +276,7 @@ router.delete('/:id', requireUser, async (req, res) => {
     const { id } = req.params;
 
     if (!mongoose.isValidObjectId(id)) {
-      return res.status(400).json({ message: 'ID de notificación inválido' });
+      return res.status(400).json({ error: "invalid_notification_id", message: 'ID de notificación inválido' });
     }
 
     const deleted = await Notification.findOneAndDelete({
@@ -285,13 +285,13 @@ router.delete('/:id', requireUser, async (req, res) => {
     }).lean();
 
     if (!deleted) {
-      return res.status(404).json({ message: 'Notificación no encontrada' });
+      return res.status(404).json({ error: "notification_not_found", message: 'Notificación no encontrada' });
     }
 
     return res.json({ ok: true });
   } catch (e) {
     console.error('[DELETE /notifications/:id] error:', e);
-    return res.status(500).json({ message: 'Error eliminando notificación' });
+    return res.status(500).json({ error: "server_error", message: 'Error eliminando notificación' });
   }
 });
 

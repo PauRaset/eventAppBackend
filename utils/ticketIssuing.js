@@ -12,6 +12,7 @@ const QRCode = require('qrcode');
 const Order = require('../models/Order');
 const Event = require('../models/Event');
 const Ticket = require('../models/Ticket');
+const { t: tr, formatDate } = require('./i18n'); // email de entradas en el idioma de la orden
 // sendTicketEmail se carga al enviar (no al cargar el módulo): exige
 // SENDGRID_API_KEY al cargarse, y este módulo lo cargan también scripts que
 // nunca envían emails (p. ej. backfillAccumulatedMissions.js vía eventRoutes).
@@ -21,6 +22,8 @@ function sendTicketEmail(payload) {
   return sendTicketEmailFn(payload);
 }
 const { genSerial, makeToken } = require('./ticketToken');
+const { buildTicketPresentation } = require('./ticketPresentation'); // lo que enseñan el email y el PDF
+const { eventMinAge } = require('./eventAge');
 const {
   commitStock,
   commitTierStock,
@@ -154,6 +157,25 @@ async function issueTicketsForOrder({ order, eventId, qty, ownerUserId, email })
   return { created, tickets: [...fromBefore, ...created] };
 }
 
+/** Nombre del club para el email: Club.name (event.club) o el nombre público del creador. '' si no hay. */
+async function clubDisplayName(event) {
+  try {
+    if (!event) return '';
+    if (event.club) {
+      const Club = require('../models/Club');
+      const c = await Club.findById(event.club._id || event.club).select('name').lean();
+      if (c && c.name) return String(c.name);
+    }
+    if (event.createdBy) {
+      const User = require('../models/User');
+      const { publicDisplayName } = require('./publicName');
+      const u = await User.findById(event.createdBy._id || event.createdBy).select('entityName entName displayName username role phoneNumber').lean(); // el teléfono solo para no enseñar un nombre que lo sea
+      return u ? publicDisplayName(u) || '' : '';
+    }
+  } catch (_) { /* sin nombre */ }
+  return '';
+}
+
 // Reintentos automáticos del email (utils/ticketEmailRetry.js): primero a los
 // 2 min; los siguientes los programa el propio reintento.
 const EMAIL_RETRY_FIRST_DELAY_MS = 2 * 60 * 1000;
@@ -192,13 +214,10 @@ async function sendOrderTicketsEmail({
     const freshEvt = event || (await Event.findById(eventId).lean());
     const clubName = freshEvt?.clubName || freshEvt?.club?.entityName || '';
     const venue = freshEvt?.locationName || freshEvt?.venue || '';
-    const eventDate = freshEvt?.startAt
-      ? new Date(freshEvt.startAt).toLocaleString('es-ES', {
-          dateStyle: 'medium',
-          timeStyle: 'short',
-          timeZone: 'Europe/Madrid', // hora del local, no la del servidor
-        })
-      : '';
+    // Idioma de la orden (sin él, español). Fecha con Intl en ese idioma y en
+    // hora de Madrid (en español, exactamente la de siempre: dateStyle medium + timeStyle short)
+    const language = order.language || undefined;
+    const eventDate = freshEvt?.startAt ? formatDate(language, freshEvt.startAt, 'datetime') : '';
 
     if (!toEmail) {
       console.warn(`[${logTag}] No email found in order/session; skipping email send.`, {
@@ -215,13 +234,29 @@ async function sendOrderTicketsEmail({
       ...(seatLabel ? { seatLabel } : {}),
     }));
 
+    // Solo presentación (HTML y PDF): club, dirección, tramo, lista, edad y
+    // resumen del pedido. Si falla, el email sale con los datos de siempre.
+    let presentation = null;
+    try {
+      presentation = buildTicketPresentation({
+        order,
+        event: freshEvt,
+        tickets,
+        language,
+        clubName: clubName || (await clubDisplayName(freshEvt)),
+        minAge: freshEvt ? eventMinAge(freshEvt) : null,
+      });
+    } catch (presErr) {
+      console.warn(`[${logTag}] email sin presentación completa:`, presErr?.message || presErr);
+    }
+
     // Sin el email: la orden por su id
     console.log(`[${logTag}] sending ticket email · order=`, String(order._id), 'qty=', list.length);
 
     await sendTicketEmailWithRetry(
       {
         to: toEmail,
-        eventTitle: freshEvt?.title || 'Entrada NightVibe',
+        eventTitle: freshEvt?.title || tr(language, 'email.ticket.title_fallback'),
         clubName,
         eventDate,
         venue,
@@ -236,6 +271,10 @@ async function sendOrderTicketsEmail({
         ticketTheme,
         buyerName: '',
         orderId: String(order._id), // solo para los logs de sendTicketEmail
+        // Idioma de la orden (Order.language; sin él, español): también en el
+        // reintento automático y en el reenvío, que pasan por aquí con la orden
+        language,
+        presentation,
       },
       { logTag, attempts }
     );

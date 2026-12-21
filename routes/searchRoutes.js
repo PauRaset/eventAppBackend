@@ -24,7 +24,7 @@ const userSearchLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   keyGenerator: (req) => `u:${req.user.id}`,
-  handler: (_req, res) => res.status(429).json({ message: "Demasiadas búsquedas, espera un momento" }),
+  handler: (_req, res) => res.status(429).json({ error: "rate_limited", message: "Demasiadas búsquedas, espera un momento" }),
 });
 
 // ---- helpers ----
@@ -91,7 +91,7 @@ router.get("/users", anyAuthWithId, userSearchLimiter, async (req, res) => {
     });
   } catch (err) {
     console.error("[search/users] error:", err);
-    res.status(500).json({ message: "Error buscando usuarios" });
+    res.status(500).json({ error: "server_error", message: "Error buscando usuarios" });
   }
 });
 
@@ -158,7 +158,7 @@ router.get("/events", optionalAnyAuth, async (req, res) => {
     });
   } catch (err) {
     console.error("[search/events] error:", err);
-    res.status(500).json({ message: "Error buscando eventos" });
+    res.status(500).json({ error: "server_error", message: "Error buscando eventos" });
   }
 });
 

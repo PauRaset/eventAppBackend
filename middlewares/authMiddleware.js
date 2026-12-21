@@ -97,7 +97,7 @@ function tryDecodeLegacyJwt(req) {
 async function verifyFirebaseIdToken(req, res, next) {
   try {
     const idToken = extractBearerFromHeader(req);
-    if (!idToken) return res.status(401).json({ message: 'No autorizado' });
+    if (!idToken) return res.status(401).json({ error: "unauthorized", message: 'No autorizado' });
 
     try {
       // 1) Intentar validar como Firebase ID token
@@ -116,12 +116,12 @@ async function verifyFirebaseIdToken(req, res, next) {
         return next();
       } catch (_legacyErr) {
         console.error('[authMiddleware.verifyFirebaseIdToken] token inválido (ni Firebase ni JWT propio):', fbErr?.message || fbErr, '·', tokenLogContext(req, idToken));
-        return res.status(403).json({ message: 'Token no válido' });
+        return res.status(403).json({ error: "invalid_token", message: 'Token no válido' });
       }
     }
   } catch (error) {
     console.error('[authMiddleware] Firebase token inválido:', error?.message || error);
-    return res.status(403).json({ message: 'Token no válido' });
+    return res.status(403).json({ error: "invalid_token", message: 'Token no válido' });
   }
 }
 
@@ -169,7 +169,7 @@ async function anyAuth(req, res, next) {
   }
 
   console.error('[authMiddleware:anyAuth] No autorizado: sin token válido (ni JWT interno ni Firebase)');
-  return res.status(401).json({ message: 'No autorizado' });
+  return res.status(401).json({ error: "unauthorized", message: 'No autorizado' });
 }
 
 /**
@@ -199,7 +199,7 @@ async function optionalAnyAuth(req, _res, next) {
 // Garantiza que exista req.user.id (string)
 function ensureUserId(req, res, next) {
   const id = attachUserId(req);
-  if (!id) return res.status(401).json({ message: 'No autorizado' });
+  if (!id) return res.status(401).json({ error: "unauthorized", message: 'No autorizado' });
   return next();
 }
 
@@ -211,7 +211,7 @@ function authenticateToken(req, res, next) {
     try {
       const decoded = jwt.verify(token, process.env.JWT_SECRET);
       const id = decoded.id ?? decoded._id ?? decoded.userId ?? decoded.sub ?? decoded.uid;
-      if (!id) return res.status(403).json({ message: 'Token no válido' });
+      if (!id) return res.status(403).json({ error: "invalid_token", message: 'Token no válido' });
       attachUserId(req, String(id), decoded);
       return next();
     } catch (_e) {
@@ -232,12 +232,12 @@ function authenticateToken(req, res, next) {
       })
       .catch((err) => {
         console.error('[authMiddleware.authenticateToken] Token no válido (ni JWT ni Firebase):', err?.message || err, '·', tokenLogContext(req, bearer));
-        res.status(403).json({ message: 'Token no válido' });
+        res.status(403).json({ error: "invalid_token", message: 'Token no válido' });
       });
   }
 
   console.error('[authMiddleware.authenticateToken] Missing token');
-  return res.status(401).json({ message: 'No autorizado' });
+  return res.status(401).json({ error: "unauthorized", message: 'No autorizado' });
 }
 
 /* ─────────────────────────── Exports ─────────────────────────── */

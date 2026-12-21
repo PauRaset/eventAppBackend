@@ -16,6 +16,29 @@ const { checkGuestList, reserveListQuota, MIN_LIST_PRICE_CENTS } = require('../u
 // Compra web sin cuenta (M1): casilla "Declaro tener <N> años o más"
 const { tierMinAge, findTier } = require('../utils/eventAge');
 const { onboardingMode } = require('../utils/onboarding');
+const { orderLanguage } = require('../utils/userLanguage'); // idioma de la orden (email de entradas)
+const { t: tr, INTL_LOCALE } = require('../utils/i18n');
+const { parseAcceptLanguage } = require('../utils/userLanguage');
+
+/** Idioma de una página web: el primero admitido de Accept-Language; si no, 'es'. */
+function normalizePageLang(acceptLanguage) {
+  return parseAcceptLanguage(acceptLanguage) || 'es';
+}
+
+// Stripe Checkout en el idioma de la orden. Stripe no tiene catalán: ca -> es.
+// Sin idioma (o desconocido): 'es', como siempre.
+const STRIPE_LOCALE = { es: 'es', ca: 'es', en: 'en', fr: 'fr' };
+function stripeLocale(lang) {
+  return STRIPE_LOCALE[lang] || 'es';
+}
+/** Fecha de la descripción del producto: formato corto del idioma, hora de Madrid (es: la de siempre). */
+function stripeDate(lang, d) {
+  try {
+    return new Date(d).toLocaleDateString(INTL_LOCALE[lang] || 'es-ES', { timeZone: 'Europe/Madrid' });
+  } catch (_) {
+    return new Date(d).toLocaleDateString('es-ES', { timeZone: 'Europe/Madrid' });
+  }
+}
 
 // Respuesta para eventos gratuitos en las rutas de compra (Stripe no admite 0 €).
 //  free_limited: la plaza se reserva gratis desde la app (POST /api/events/:id/reserve) -> 400
@@ -142,6 +165,13 @@ function hasActiveTiers(event) {
   return (event.ticketTiers || []).some((t) => t.active !== false);
 }
 
+/** Fecha en ISO (para que la app la formatee en su idioma) o null si no es válida. */
+function isoOrNull(d) {
+  if (!d) return null;
+  const x = new Date(d);
+  return Number.isNaN(x.getTime()) ? null : x.toISOString();
+}
+
 /** Motivo por el que un tier concreto no se puede comprar ahora. */
 function tierUnavailableReason(tier, now = new Date()) {
   if (!tier) return 'tier_not_found';
@@ -197,10 +227,13 @@ function resolveTierForSale(event, requestedTierId, { fallbackToCheapest = false
     if (requested && purchasable.some((t) => t.tierId === requested.tierId)) {
       tier = requested;
     } else if (!fallbackToCheapest) {
+      const reason = tierUnavailableReason(requested);
       return {
         error: 'tier_unavailable',
-        reason: tierUnavailableReason(requested),
+        reason,
         nextTier: nextTierOf(event, requested),
+        // Tanda que aún no está a la venta: cuándo empieza (ISO) para que la app lo traduzca
+        ...(reason === 'not_on_sale_yet' && isoOrNull(requested.salesStart) ? { salesStart: isoOrNull(requested.salesStart) } : {}),
       };
     }
   }
@@ -256,9 +289,9 @@ function tierStripeMeta(tier) {
   return tier ? { tierId: tier.tierId, tierName: String(tier.name).slice(0, 100) } : {};
 }
 
-/** Nombre del producto en Stripe: "<título> · <tanda>", o el título a secas. */
-function stripeProductName(event, tier) {
-  const baseTitle = event.title || 'Entrada NightVibe';
+/** Nombre del producto en Stripe: "<título> · <tanda>", o el título a secas (respaldo traducido). */
+function stripeProductName(event, tier, lang) {
+  const baseTitle = event.title || tr(lang, 'stripe.ticket_fallback');
   return tier ? `${baseTitle} · ${tier.name}` : baseTitle;
 }
 
@@ -312,9 +345,9 @@ function escapeHtml(s) {
     .replace(/'/g, '&#39;');
 }
 
-function formatEUR(n) {
+function formatEUR(n, lang) {
   try {
-    return new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR' }).format(n);
+    return new Intl.NumberFormat(INTL_LOCALE[lang] || 'es-ES', { style: 'currency', currency: 'EUR' }).format(n);
   } catch (_) {
     return `${Number(n).toFixed(2).replace('.', ',')} €`;
   }
@@ -336,6 +369,9 @@ function laterPurchasableTier(event, tier) {
 }
 
 function sendSoldOutPage(res, { event, nextTier, query }) {
+  // Idioma del navegador (Accept-Language; Express deja la petición en res.req).
+  // Sin uno admitido: español, la página de siempre.
+  const lang = normalizePageLang(res.req && res.req.headers && res.req.headers['accept-language']);
   let linkHtml = '';
   if (nextTier) {
     // Conservamos qty y la atribución (ref/ch) del enlace original.
@@ -345,18 +381,19 @@ function sendSoldOutPage(res, { event, nextTier, query }) {
       if (typeof query[k] === 'string' && query[k]) params.set(k, query[k]);
     });
     const href = `/api/payments/direct/${encodeURIComponent(String(event._id))}?${params.toString()}`;
-    linkHtml = `<a href="${escapeHtml(href)}" style="display:inline-block;margin-top:24px;padding:14px 22px;border-radius:12px;background:#a855f7;color:#fff;text-decoration:none;font-weight:600">Quedan entradas a ${escapeHtml(formatEUR(nextTier.priceEUR))}</a>`;
+    linkHtml = `<a href="${escapeHtml(href)}" style="display:inline-block;margin-top:24px;padding:14px 22px;border-radius:12px;background:#a855f7;color:#fff;text-decoration:none;font-weight:600">${escapeHtml(tr(lang, 'page.sold_out.next', { price: formatEUR(nextTier.priceEUR, lang) }))}</a>`;
   }
 
   const title = event && event.title
     ? `<p style="margin:8px 0 0;color:#a1a1aa">${escapeHtml(event.title)}</p>`
     : '';
+  const soldOut = escapeHtml(tr(lang, 'page.sold_out.title'));
   const html = `<!doctype html>
-<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Entradas agotadas · NightVibe</title></head>
+<html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${soldOut} · NightVibe</title></head>
 <body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b0b10;color:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;text-align:center;padding:24px;box-sizing:border-box">
 <main style="max-width:420px">
-<h1 style="margin:0;font-size:28px">Entradas agotadas</h1>
+<h1 style="margin:0;font-size:28px">${soldOut}</h1>
 ${title}
 ${linkHtml}
 </main></body></html>`;
@@ -512,7 +549,14 @@ function directPurchaseState(event) {
     };
   }
   if (event.salesStart && now < new Date(event.salesStart)) {
-    return { options: [], blocked: `La venta empieza el ${formatEventDate(event.salesStart)}`, maxQty: 0 };
+    return {
+      options: [],
+      blocked: `La venta empieza el ${formatEventDate(event.salesStart)}`,
+      // Código y fecha en ISO: la página lo escribe en el idioma del navegador
+      blockedCode: 'sales_not_started',
+      salesStart: isoOrNull(event.salesStart),
+      maxQty: 0,
+    };
   }
   if (event.salesEnd && now > new Date(event.salesEnd)) {
     return { options: [], blocked: 'La venta ha finalizado', maxQty: 0 };
@@ -901,7 +945,7 @@ async function startDirectCheckout(req, res) {
                 currency: 'eur',
                 unit_amount: PLATFORM_FEE_CENTS,
                 product_data: {
-                  name: 'Gastos de gestión · NightVibe',
+                  name: tr(orderLanguage({ req }), 'stripe.fee_line'),
                 },
               },
               quantity: qty,
@@ -966,6 +1010,8 @@ async function startDirectCheckout(req, res) {
         userId: null,
         eventId,
         clubId,
+        // Idioma del email de entradas: el del navegador (compra sin cuenta)
+        ...(orderLanguage({ req }) ? { language: orderLanguage({ req }) } : {}),
         qty,
         amountEUR: unit * qty,
         currency: 'eur',
@@ -1013,24 +1059,24 @@ async function startDirectCheckout(req, res) {
       // Descripción opcional para Stripe
       const descriptionParts = [];
       if (event.city) descriptionParts.push(event.city);
-      if (event.date) descriptionParts.push(new Date(event.date).toLocaleDateString('es-ES', { timeZone: 'Europe/Madrid' }));
+      if (event.date) descriptionParts.push(stripeDate(order.language, event.date));
       const productDescription =
         descriptionParts.length > 0
           ? descriptionParts.join(' • ')
-          : 'Entrada para evento NightVibe';
+          : tr(order.language, 'stripe.description_fallback');
   
       let session;
       try {
         session = await stripe.checkout.sessions.create({
           mode: 'payment',
-          locale: 'es',
+          locale: stripeLocale(order.language),
           line_items: [
             {
               price_data: {
                 currency: 'eur',
                 unit_amount: toCents(unit),
                 product_data: {
-                  name: tierSale ? stripeProductName(event, tierSale.tier) : event.title || 'Entrada NightVibe',
+                  name: tierSale ? stripeProductName(event, tierSale.tier, order.language) : event.title || tr(order.language, 'stripe.ticket_fallback'),
                   description: productDescription,
                   // 👇 solo añadimos images si tenemos una URL válida
                   ...(eventImageUrl ? { images: [eventImageUrl] } : {}),
@@ -1160,12 +1206,13 @@ async function resolveAppUser(req, res, next) {
         req.firebaseUser.phone_number || req.firebaseUser.phone || null
       );
     } else if (req.user && req.user.id) {
-      user = await User.findById(req.user.id).select('_id email').lean();
+      user = await User.findById(req.user.id).select('_id email language').lean();
     }
     if (!user) return res.status(401).json({ error: 'unauthorized', message: 'Usuario no autenticado' });
 
     req.user = { id: String(user._id) };
     req.appUserEmail = user.email || null;
+    req.appUserLanguage = user.language || null; // idioma de la orden (utils/userLanguage.orderLanguage)
     return next();
   } catch (err) {
     // El token ya es válido: un fallo aquí es del servidor (503, no 401)
@@ -1363,7 +1410,7 @@ async function listCheckout(req, res, body, eventId) {
   }
 
   const user = await User.findById(req.user.id)
-    .select('_id email firebaseUid username displayName entityName entName phoneNumber')
+    .select('_id email firebaseUid username displayName entityName entName phoneNumber language')
     .lean();
   if (!user) return res.status(401).json({ error: 'unauthorized', message: 'Usuario no autenticado' });
 
@@ -1427,6 +1474,7 @@ async function listCheckout(req, res, body, eventId) {
       promoterCode: promoter.code,
       buyerName: publicDisplayName(user),
       freeReservation: false,
+      ...(orderLanguage({ user, req }) ? { language: orderLanguage({ user, req }) } : {}),
       userId: String(user._id),
       email,
       eventId: String(event._id),
@@ -1460,9 +1508,9 @@ async function listCheckout(req, res, body, eventId) {
   }
 
   const eventImageUrl = resolveEventImageUrl(req, event);
-  const descriptionParts = [event.title || 'Evento NightVibe'];
+  const descriptionParts = [event.title || tr(order.language, 'stripe.event_fallback')];
   if (event.city) descriptionParts.push(event.city);
-  if (event.date) descriptionParts.push(new Date(event.date).toLocaleDateString('es-ES', { timeZone: 'Europe/Madrid' }));
+  if (event.date) descriptionParts.push(stripeDate(order.language, event.date));
 
   const returnUrl = returnUrlParsed.value;
   const successUrl = returnUrl
@@ -1477,14 +1525,15 @@ async function listCheckout(req, res, body, eventId) {
   try {
     session = await stripe.checkout.sessions.create({
       mode: 'payment',
-      locale: 'es',
+      locale: stripeLocale(order.language),
       line_items: [
         {
           price_data: {
             currency: 'eur',
             unit_amount: unitCents,
             product_data: {
-              name: label,
+              // En Stripe, traducido; en la orden (items) sigue `label` en español
+              name: tr(order.language, 'stripe.list_label', { code: promoter.code }),
               description: descriptionParts.join(' • '),
               ...(eventImageUrl ? { images: [eventImageUrl] } : {}),
               metadata: { eventId: String(event._id), ticketTheme, channel: 'list', promoterCode: promoter.code },
@@ -1498,7 +1547,7 @@ async function listCheckout(req, res, body, eventId) {
                 price_data: {
                   currency: 'eur',
                   unit_amount: feeCents,
-                  product_data: { name: 'Gastos de gestión · NightVibe' },
+                  product_data: { name: tr(order.language, 'stripe.fee_line') },
                 },
                 quantity: 1,
               },
@@ -1613,7 +1662,8 @@ router.post('/checkout', anyAuthMw, resolveAppUser, requireOnboarding, checkoutL
       return res.status(400).json({ error: 'not_published', message: 'Evento no publicado' });
     }
     if (event.salesStart && now < new Date(event.salesStart)) {
-      return res.status(400).json({ error: 'sales_not_started', message: 'La venta todavía no ha empezado' });
+      // salesStart (ISO): para que la app diga «La venta empieza el …» en su idioma
+      return res.status(400).json({ error: 'sales_not_started', message: 'La venta todavía no ha empezado', salesStart: isoOrNull(event.salesStart) });
     }
     if (event.salesEnd && now > new Date(event.salesEnd)) {
       return res.status(400).json({ error: 'sales_ended', message: 'La venta ya ha finalizado' });
@@ -1735,7 +1785,7 @@ router.post('/checkout', anyAuthMw, resolveAppUser, requireOnboarding, checkoutL
             price_data: {
               currency: 'eur',
               unit_amount: PLATFORM_FEE_CENTS,
-              product_data: { name: 'Gastos de gestión · NightVibe' },
+              product_data: { name: tr(orderLanguage({ user: { language: req.appUserLanguage }, req }), 'stripe.fee_line') },
             },
             quantity: qty,
           }
@@ -1750,6 +1800,9 @@ router.post('/checkout', anyAuthMw, resolveAppUser, requireOnboarding, checkoutL
       order = await Order.create({
         userId: req.user.id,
         email,
+        ...(orderLanguage({ user: { language: req.appUserLanguage }, req })
+          ? { language: orderLanguage({ user: { language: req.appUserLanguage }, req }) }
+          : {}),
         eventId: String(event._id),
         clubId,
         qty,
@@ -1791,11 +1844,11 @@ router.post('/checkout', anyAuthMw, resolveAppUser, requireOnboarding, checkoutL
 
     const descriptionParts = [];
     if (event.city) descriptionParts.push(event.city);
-    if (event.date) descriptionParts.push(new Date(event.date).toLocaleDateString('es-ES', { timeZone: 'Europe/Madrid' }));
+    if (event.date) descriptionParts.push(stripeDate(order.language, event.date));
     const productDescription =
-      descriptionParts.length > 0 ? descriptionParts.join(' • ') : 'Entrada para evento NightVibe';
+      descriptionParts.length > 0 ? descriptionParts.join(' • ') : tr(order.language, 'stripe.description_fallback');
 
-    const productName = stripeProductName(event, tier);
+    const productName = stripeProductName(event, tier, order.language);
 
     const returnUrl = returnUrlParsed.value;
     const successUrl = returnUrl
@@ -1812,7 +1865,7 @@ router.post('/checkout', anyAuthMw, resolveAppUser, requireOnboarding, checkoutL
     try {
       session = await stripe.checkout.sessions.create({
         mode: 'payment',
-        locale: 'es',
+        locale: stripeLocale(order.language),
         line_items: [
           {
             price_data: {
@@ -1906,3 +1959,5 @@ router.post('/checkout', anyAuthMw, resolveAppUser, requireOnboarding, checkoutL
 });
 
 module.exports = router;
+// Página de agotadas (para tests: el enlace a otra tanda solo sale en una carrera de compras)
+module.exports.sendSoldOutPage = sendSoldOutPage;

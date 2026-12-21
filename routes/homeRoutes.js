@@ -146,7 +146,7 @@ router.get("/summary", anyAuth, async (req, res) => {
     });
   } catch (err) {
     console.error("[GET /api/home/summary] error:", err);
-    return res.status(500).json({ message: "No se pudo cargar la home" });
+    return res.status(500).json({ error: "server_error", message: "No se pudo cargar la home" });
   }
 });
 

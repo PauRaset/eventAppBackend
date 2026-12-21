@@ -259,7 +259,7 @@ router.get("/discover", optionalAnyAuth, async (req, res) => {
     return res.json({ tonight: tonightOut, genresThisWeek, clubsNearby });
   } catch (err) {
     console.error("[GET /api/search/discover] error:", err);
-    return res.status(500).json({ message: "No se pudo cargar el buscador" });
+    return res.status(500).json({ error: "server_error", message: "No se pudo cargar el buscador" });
   }
 });
 

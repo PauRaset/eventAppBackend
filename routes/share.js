@@ -8,6 +8,12 @@ const ShareLink = require('../models/ShareLink');
 const ShareOpen = require('../models/ShareOpen');
 const Event = require('../models/Event');
 const { anyAuth, ensureUserId } = require('../middlewares/authMiddleware');
+const { t } = require('../utils/i18n'); // textos de la página según el navegador
+const { parseAcceptLanguage } = require('../utils/userLanguage');
+
+// Texto para el HTML y para una cadena JS entre comillas simples (sin romper el script)
+const htmlText = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const jsSingle = (s) => `'${String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/</g, '\\u003c').replace(/\n/g, '\\n')}'`;
 
 // Misiones de referidos (eventRoutes). Carga perezosa: evita depender del orden
 // en que index.js carga los routers.
@@ -109,14 +115,18 @@ function isAndroidUserAgent(ua) {
   return /android/.test(text);
 }
 
-function buildShareRedirectHtml({ appUrl, iosStoreUrl, androidStoreUrl, fallbackStoreUrl }) {
+function buildShareRedirectHtml({ appUrl, iosStoreUrl, androidStoreUrl, fallbackStoreUrl, language = 'es' }) {
+  // Idioma del navegador (sin uno admitido: español, la página de siempre)
+  const lang = ['es', 'ca', 'en', 'fr'].includes(language) ? language : 'es';
+  const T = (key) => htmlText(t(lang, `page.share.${key}`));
+  const J = (key) => jsSingle(t(lang, `page.share.${key}`));
   const safeAppUrl = String(appUrl || '').replace(/"/g, '&quot;');
   const safeIosStoreUrl = String(iosStoreUrl || '').replace(/"/g, '&quot;');
   const safeAndroidStoreUrl = String(androidStoreUrl || '').replace(/"/g, '&quot;');
   const safeFallbackStoreUrl = String(fallbackStoreUrl || '').replace(/"/g, '&quot;');
 
   return `<!doctype html>
-<html lang="es">
+<html lang="${lang}">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -178,14 +188,14 @@ function buildShareRedirectHtml({ appUrl, iosStoreUrl, androidStoreUrl, fallback
   </head>
   <body>
     <div class="card">
-      <h1>Abriendo NightVibe…</h1>
-      <p>Si no tienes la app instalada, te enviaremos a la tienda para descargarla. Si ya la tienes, también puedes intentar abrirla manualmente.</p>
-      <a id="primaryStore" class="btn" href="${safeFallbackStoreUrl}">Descargar la app</a>
+      <h1>${T('title')}</h1>
+      <p>${T('body')}</p>
+      <a id="primaryStore" class="btn" href="${safeFallbackStoreUrl}">${T('download')}</a>
       <div class="links">
-        <a id="openApp" class="small" href="${safeAppUrl}">Intentar abrir la app</a>
-        <a id="iosStore" class="small hidden" href="${safeIosStoreUrl}">Abrir App Store</a>
-        <a id="androidStore" class="small hidden" href="${safeAndroidStoreUrl}">Abrir Google Play</a>
-        <a id="fallbackStore" class="small hidden" href="${safeFallbackStoreUrl}">Abrir tienda</a>
+        <a id="openApp" class="small" href="${safeAppUrl}">${T('try_open')}</a>
+        <a id="iosStore" class="small hidden" href="${safeIosStoreUrl}">${T('open_app_store')}</a>
+        <a id="androidStore" class="small hidden" href="${safeAndroidStoreUrl}">${T('open_google_play')}</a>
+        <a id="fallbackStore" class="small hidden" href="${safeFallbackStoreUrl}">${T('open_store')}</a>
       </div>
     </div>
     <script>
@@ -206,10 +216,10 @@ function buildShareRedirectHtml({ appUrl, iosStoreUrl, androidStoreUrl, fallback
         if (primaryStore && targetStoreUrl) {
           primaryStore.href = targetStoreUrl;
           primaryStore.textContent = isIOS
-            ? 'Descargar en App Store'
+            ? ${J('download_app_store')}
             : isAndroid
-            ? 'Descargar en Google Play'
-            : 'Descargar la app';
+            ? ${J('download_google_play')}
+            : ${J('download')};
         }
 
         if (isIOS && iosLink) iosLink.classList.remove('hidden');
@@ -275,6 +285,7 @@ router.get('/r/:refCode', async (req, res) => {
       iosStoreUrl,
       androidStoreUrl,
       fallbackStoreUrl,
+      language: parseAcceptLanguage(req.headers['accept-language']) || 'es',
     });
 
     res.setHeader('Content-Type', 'text/html; charset=utf-8');

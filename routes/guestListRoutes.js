@@ -419,7 +419,7 @@ router.get('/:id/guest-list/validate', ...userAuth, requireOnboarding, requireEv
 router.post('/:id/guest-list', ...userAuth, requireOnboarding, requireEventAge(), userLimiter, ipLimiter, async (req, res) => {
   try {
     const rawCode = req.body && typeof req.body === 'object' ? req.body.code : undefined;
-    return send(res, await joinGuestList({ eventId: req.params.id, userId: req.user.id, rawCode }));
+    return send(res, await joinGuestList({ eventId: req.params.id, userId: req.user.id, rawCode, acceptLanguage: req.headers['accept-language'] }));
   } catch (err) {
     console.error('[POST guest-list] error:', err?.message || err);
     return fail(res, 500, 'server_error', 'Error apuntándote a la lista');
