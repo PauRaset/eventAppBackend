@@ -4445,6 +4445,9 @@ router.post("/:id/photos/:photoId/reject", anyAuth, ensureUserId, async (req, re
         validatedForMissionTitle: event.photos[idx].validatedForMissionTitle || null,
         validatedForLevelNumber: event.photos[idx].validatedForLevelNumber ?? null,
         validationResult: event.photos[idx].validationResult || null,
+        // Campo nuevo: true si la imagen ya está borrada (ahora o antes), como
+        // en GET /photos/moderation
+        fileDeleted: !!event.photos[idx].fileDeletedAt,
       },
     });
   } catch (e) {
