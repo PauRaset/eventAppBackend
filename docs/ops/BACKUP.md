@@ -172,7 +172,12 @@ El script:
    `--drop`.
 5. Cuenta `users`, `events`, `orders` y `tickets` en producción (solo lectura)
    y en la temporal, y enseña una tabla.
-6. Borra la temporal, también si algo falla a medias.
+6. Borra la temporal, también si algo falla a medias. La vacía **colección a
+   colección** con `drop()`, porque en Atlas `readWrite` y
+   `readWriteAnyDatabase` permiten borrar colecciones pero no `dropDatabase`.
+   Antes de cada `drop()` comprueba dentro de mongosh que la base es
+   exactamente `<prod>_restorecheck`. Una base sin colecciones desaparece
+   sola. Si queda alguna colección, lo dice (`QUEDA …`) y termina con ERROR.
 7. Escribe `RESTORECHECK OK/ERROR` en `backup.log`.
 
 Da ERROR si alguna colección sale vacía o con menos del 90 % de lo que hay hoy
@@ -182,21 +187,26 @@ es normal: es de las 04:30.
 Hazla en horas de poco tráfico: Flex limita las operaciones por segundo.
 
 **Permisos en Atlas**: el usuario de `MONGO_URI` tiene que poder escribir en
-`<prod>_restorecheck`. Si sale `not authorized`, en Atlas → *Database Access*
-añade al usuario el privilegio `readWrite` sobre la base `<prod>_restorecheck`.
-No le des más de eso.
+`<prod>_restorecheck`. Con `readWriteAnyDatabase` ya puede. Si sale
+`not authorized`, en Atlas → *Database Access* añade al usuario el privilegio
+`readWrite` sobre la base `<prod>_restorecheck`. No le des más de eso: no hace
+falta `dropDatabase`.
 
-Si el script se corta de golpe (por ejemplo, se cae la sesión SSH) y avisa de
-que no pudo borrar la temporal, bórrala a mano:
+Si el script se corta de golpe (por ejemplo, se cae la sesión SSH) o avisa de
+que no pudo vaciar la temporal, bórrala a mano, también colección a colección:
 
 ```bash
 source /opt/nightvibe-ops/_mongo-common.sh && nv_read_uri && nv_prod_db && \
-NV_MONGO_URI="$(nv_uri_without_db)" NV_T="${NV_DB}_restorecheck" mongosh --nodb --quiet --eval '
-  const t = process.env.NV_T; if (!t.endsWith("_restorecheck")) throw new Error("no");
-  new Mongo(process.env.NV_MONGO_URI).getDB(t).dropDatabase(); print("borrada " + t);'
+NV_MONGO_URI="$(nv_uri_without_db)" NV_T="${NV_DB}_restorecheck" NV_P="$NV_DB" mongosh --nodb --quiet --eval '
+  const t = process.env.NV_T; if (t !== process.env.NV_P + "_restorecheck") throw new Error("no");
+  const d = new Mongo(process.env.NV_MONGO_URI).getDB(t);
+  for (const n of d.getCollectionNames()) d.getCollection(n).drop();
+  print("quedan en " + t + ": " + (d.getCollectionNames().join(", ") || "nada"));'
 ```
 
-La siguiente comprobación también la borra al empezar.
+Si aun así queda algo, bórrala desde Atlas → *Browse Collections*. La
+siguiente comprobación también intenta vaciarla al empezar, y no restaura
+encima si no puede.
 
 ---
 

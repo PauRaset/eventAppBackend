@@ -10,8 +10,11 @@
 #  - El destino se comprueba DOS veces antes de restaurar: en bash (nombre
 #    exacto <prod>_restorecheck, distinto de producción y de las bases
 #    protegidas) y otra vez dentro de mongosh antes de tocar nada.
-#  - Solo se borra (dropDatabase) una base cuyo nombre acaba en _restorecheck,
-#    con la misma comprobación.
+#  - La temporal se borra colección a colección con drop() (en Atlas,
+#    readWrite/readWriteAnyDatabase permiten drop() de colecciones pero NO
+#    dropDatabase), comprobando antes de cada drop, dentro de mongosh, que la
+#    base es exactamente <prod>_restorecheck. Si queda algo, lo dice y sale
+#    con error.
 #  - De producción solo se leen recuentos y estadísticas.
 #
 # Ojo con Atlas Flex (límite de almacenamiento del clúster): mientras dura,
@@ -177,7 +180,11 @@ run_mongosh() {
           }
           print("AVISO: se sigue sin comprobar el espacio (NV_SKIP_SPACE_CHECK=1)");
         }
-        if (leftover) { guard(); tmp.dropDatabase(); print("RESTO borrado " + T); }
+        if (leftover) {
+          const r = emptyTmp(tmp);
+          if (r.left.length) throw new Error("no se pudo vaciar la temporal sobrante " + T + ": quedan " + describeLeft(r) + "; no se restaura encima");
+          print("RESTO borrado " + T + " (" + r.dropped + " colecciones)");
+        }
       };
 
       const counts = (prod, tmp) => {
@@ -186,10 +193,32 @@ run_mongosh() {
         }
       };
 
-      const dropTmp = (tmp) => {
+      // Vacía la temporal colección a colección (drop() sí lo permite
+      // readWrite; dropDatabase no). Antes de cada drop: la base tiene que ser
+      // exactamente <prod>_restorecheck. Devuelve lo que quede.
+      const emptyTmp = (tmp) => {
         guard();
-        tmp.dropDatabase();
-        print("BORRADA " + T);
+        if (tmp.getName() !== T || tmp.getName() !== P + "_restorecheck") throw new Error("destino no permitido");
+        const names = tmp.getCollectionNames();
+        const failed = [];
+        for (const n of names) {
+          guard();
+          if (tmp.getName() !== T) throw new Error("destino no permitido");
+          try { tmp.getCollection(n).drop(); }
+          catch (e) { failed.push(n + " (" + (e && e.codeName || "error") + ")"); }
+        }
+        const left = tmp.getCollectionNames();
+        return { dropped: names.length - left.length, left, failed };
+      };
+      const describeLeft = (r) => r.left.join(", ") + (r.failed.length ? " · fallaron: " + r.failed.join(", ") : "");
+
+      const dropTmp = (tmp) => {
+        const r = emptyTmp(tmp);
+        if (r.left.length) {
+          print("QUEDA " + describeLeft(r));
+          throw new Error("no se pudo vaciar " + T + ": quedan " + r.left.length + " colecciones (" + describeLeft(r) + ")");
+        }
+        print("BORRADA " + T + " (" + r.dropped + " colecciones)");
       };
 
       guard();
@@ -206,7 +235,10 @@ run_mongosh() {
 cleanup() {
   local rc=$?
   if (( TARGET_CREATED )); then
-    run_mongosh drop >/dev/null 2>&1 || echo "AVISO: no se pudo borrar $TARGET; bórrala a mano (ver BACKUP.md)." >&2
+    local out
+    if ! out="$(run_mongosh drop 2>&1)"; then
+      echo "AVISO: no se pudo vaciar $TARGET; bórrala a mano (ver BACKUP.md). $(printf '%s\n' "$out" | grep '^QUEDA' | head -n 1)" >&2
+    fi
   fi
   nv_cleanup_tmp
   return $rc
@@ -239,7 +271,7 @@ TARGET_CREATED=1
 set +e
 mongorestore --config="$cfg" --archive="$archive" --gzip \
   --nsInclude="${PROD}.*" --nsFrom="${PROD}.*" --nsTo="${TARGET}.*" \
-  --stopOnError 2>&1 | nv_redact | grep -Ev '^\s*$' | tail -n 15
+  --stopOnError --quiet 2>&1 | nv_redact | grep -Ev '^\s*$' | tail -n 15
 rc=${PIPESTATUS[0]}
 set -e
 rm -f -- "$cfg"
@@ -262,10 +294,14 @@ done <<< "$counts"
 [[ -n "$summary" ]] || fail "sin recuentos"
 
 # ---- Borrar la temporal ----
-if run_mongosh drop >/dev/null; then
+if drop_out="$(run_mongosh drop)"; then
   TARGET_CREATED=0
+  printf '%s\n' "$drop_out" | grep '^BORRADA' || true
 else
-  fail "no se pudo borrar $TARGET (bórrala a mano)"
+  TARGET_CREATED=0   # no reintentar en la salida: ya se ha intentado
+  printf '%s\n' "$drop_out" >&2
+  left="$(printf '%s\n' "$drop_out" | sed -n 's/^QUEDA //p' | head -n 1)"
+  fail "no se pudo vaciar $TARGET; quedan: ${left:-desconocido} (bórrala a mano, ver BACKUP.md)"
 fi
 
 if (( bad )); then
