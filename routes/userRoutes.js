@@ -62,6 +62,8 @@ const {
 } = require("../utils/onboarding");
 const { clubUserPublishedEventsCount } = require("../utils/clubEvents");
 const { syncOwnedClubName } = require("../utils/clubOwner"); // nombre del Club al cambiar entityName
+const { isMinorToday } = require("../utils/eventAge");
+const { recalcReservedRewardsAfterBirthDate } = require("../utils/promotionReservations");
 
 // Inicializa firebase-admin (igual que en eventRoutes)
 require("../middlewares/firebaseAdmin");
@@ -556,7 +558,8 @@ router.get("/me", anyAuth, ensureUserId, async (req, res) => {
 /* -------------------------------------------------------------
    PATCH/PUT /api/users/me  (actualiza perfil)
    Campos permitidos: username, entName, entityName, wUser, instagram
-   (o instagramUrl / instagramId), bio, isPrivate y privacidad
+   (o instagramUrl / instagramId), bio, isPrivate y privacidad, y birthDate
+   UNA sola vez (ver birthDateFromBody)
    ($set parcial: solo los que llegan; un valor inválido -> 400 sin tocar nada).
    `role` NO: el rol solo lo fija el backend en sus flujos (alta, aprobación
    de un club desde el admin del registro). Si llega, se ignora en silencio
@@ -623,12 +626,52 @@ function sanitizeProfileUpdate(body = {}) {
   return { set: { ...set, ...privacy.set } };
 }
 
+/**
+ * birthDate en PATCH/PUT /api/users/me: solo si la cuenta NO tiene fecha
+ * guardada (una vez), con las validaciones del alta (POST /me/onboarding):
+ *   409 { error: 'birthdate_locked' }    ya tiene fecha (no se puede cambiar)
+ *   409 { error: 'not_spectator' }       cuentas de club
+ *   400 { error: 'invalid_birth_date' }  formato YYYY-MM-DD, fecha real, no futura
+ *   403 { error: 'underage', minAge }    por debajo de MIN_AGE: queda ageGateFailedAt
+ *                                        (sin guardar la fecha), como en el alta
+ * Si algo falla no se guarda nada del cuerpo.
+ * -> { birthDate } | { error: { status, body } }
+ */
+async function birthDateFromBody(userId, raw) {
+  const me = await User.findById(userId).select("_id role birthDate ageGateFailedAt").lean();
+  if (!me) return { error: { status: 404, body: { error: "user_not_found", message: "Usuario no encontrado" } } };
+  if (me.birthDate) {
+    return { error: { status: 409, body: { error: "birthdate_locked", message: "La fecha de nacimiento ya está guardada y no se puede cambiar" } } };
+  }
+  if (me.role === "club") {
+    return { error: { status: 409, body: { error: "not_spectator", message: "Las cuentas de club no tienen fecha de nacimiento" } } };
+  }
+  const underage = { error: { status: 403, body: { error: "underage", minAge: getMinAge() } } };
+  if (me.ageGateFailedAt) return underage;
+  const birthDate = parseBirthDate(raw);
+  if (!birthDate) {
+    return { error: { status: 400, body: { error: "invalid_birth_date", message: "Fecha de nacimiento no válida (YYYY-MM-DD)" } } };
+  }
+  if (!meetsMinAge(birthDate)) {
+    await User.updateOne({ _id: me._id, birthDate: null, ageGateFailedAt: null }, { $set: { ageGateFailedAt: new Date() } });
+    return underage;
+  }
+  return { birthDate };
+}
+
 // Mismo manejador para PATCH y PUT /api/users/me
 async function updateMeHandler(req, res) {
   try {
     const parsed = sanitizeProfileUpdate(req.body || {});
     if (parsed.error) return res.status(parsed.error.status).json(parsed.error.body);
     const update = parsed.set;
+    // Fecha de nacimiento (una sola vez): se valida antes de tocar nada
+    const withBirthDate = typeof (req.body || {}).birthDate !== "undefined";
+    if (withBirthDate) {
+      const bd = await birthDateFromBody(req.user.id, req.body.birthDate);
+      if (bd.error) return res.status(bd.error.status).json(bd.error.body);
+      update.birthDate = bd.birthDate;
+    }
     // Sin language en el cuerpo: el de Accept-Language (solo si cambia)
     if (typeof update.language === "undefined") await rememberLanguageFromRequest(req, req.user.id);
 
@@ -650,11 +693,21 @@ async function updateMeHandler(req, res) {
     const wasPrivate = update.isPrivate === false
       ? !!(await User.findById(req.user.id).select("isPrivate").lean())?.isPrivate
       : false;
-    // $set parcial: solo lo que ha llegado (sin nada que cambiar, se lee tal cual)
+    // $set parcial: solo lo que ha llegado (sin nada que cambiar, se lee tal cual).
+    // Con birthDate, solo si sigue sin fecha (dos peticiones a la vez: una gana).
+    const filter = withBirthDate ? { _id: req.user.id, birthDate: null, ageGateFailedAt: null } : { _id: req.user.id };
     const user = Object.keys(update).length
-      ? await User.findByIdAndUpdate(req.user.id, { $set: update }, { new: true, runValidators: true }).lean()
+      ? await User.findOneAndUpdate(filter, { $set: update }, { new: true, runValidators: true }).lean()
       : await User.findById(req.user.id).lean();
+    if (!user && withBirthDate) {
+      const fresh = await User.findById(req.user.id).select("birthDate ageGateFailedAt").lean();
+      if (fresh?.birthDate) return res.status(409).json({ error: "birthdate_locked", message: "La fecha de nacimiento ya está guardada y no se puede cambiar" });
+      if (fresh?.ageGateFailedAt) return res.status(403).json({ error: "underage", minAge: getMinAge() });
+    }
     if (!user) return res.status(404).json({ error: "user_not_found", message: "Usuario no encontrado" });
+    // Premios reservados por no tener fecha: pasan a canjeables (adulto) o a
+    // reservados por ser menor
+    if (withBirthDate) await recalcReservedRewardsAfterBirthDate(user);
     if (wasPrivate && !user.isPrivate) await acceptPendingOnPublic(user._id);
     // Cuenta club con nombre nuevo: también el name de su Club (nunca el slug)
     if (nameBefore && nameBefore.entityName !== user.entityName) await syncOwnedClubName(nameBefore, user.entityName);
@@ -675,6 +728,9 @@ async function updateMeHandler(req, res) {
       locationVisibility: user.locationVisibility || user.privacySettings?.locationVisibility || "private",
       profilePictureUrl: absUrlFromUpload(req, user.profilePicture || user.avatar || null),
       language: languageOf(user), // campo nuevo: es | ca | en | fr (sin valor = es)
+      // Solo si se ha enviado birthDate: la fecha guardada, el estado del alta
+      // (como GET /me) e isMinor (menor de 18 hoy)
+      ...(withBirthDate ? { ...onboardingFields(user), isMinor: isMinorToday(user) === true } : {}),
     });
   } catch (err) {
     console.error(`[${req.method} /api/users/me] error:`, err);
