@@ -2332,6 +2332,32 @@ async function validateLevelDocs(docs) {
 }
 
 /**
+ * Premio para menores obligatorio (portal): un nivel que se ofrece en la app
+ * (activo) necesita minorReward con título o el premio normal marcado apto
+ * (minorsAllowed). Mismo criterio que summary.missingMinorReward. Se exige al
+ * crear un nivel activo, al guardar uno activo y al activarlo; pausar, eliminar
+ * otro nivel o guardar con niveles antiguos sin tocarlos no se bloquea. No hay
+ * opción «solo +18» en las promociones: se exige siempre.
+ */
+function isOfferedLevelDoc(doc) {
+  return doc && doc.active !== false && String(doc.status || 'active') === 'active';
+}
+function hasMinorRewardConfigured(doc) {
+  return doc?.minorsAllowed === true || !!String(doc?.minorReward?.title || '').trim();
+}
+function minorRewardRequiredError(levelNumbers) {
+  const levelNumber = levelNumbers[0];
+  return {
+    ok: false,
+    error: 'invalid_minor_reward',
+    code: 'minor_reward_required',
+    levelNumber,
+    levelNumbers,
+    message: 'Añade un premio para menores o marca el premio del nivel como apto para menores.',
+  };
+}
+
+/**
  * Sustituye TODOS los niveles del club por `docs` sin riesgo de dejarlo vacío.
  *  1) Con transacción (Atlas / réplica): borrar + insertar en la misma sesión;
  *     si algo falla, Mongo deshace todo.
@@ -2467,6 +2493,11 @@ exports.upsertClubLevel = async (req, res) => {
     if (problems.length) {
       return res.status(400).json({ ok: false, error: 'invalid_levels', problems });
     }
+    // Premio para menores: si el nivel queda activo (crear, editar, activar).
+    // Pausarlo no lo exige.
+    if (isOfferedLevelDoc(doc) && !hasMinorRewardConfigured(doc)) {
+      return res.status(400).json(minorRewardRequiredError([levelNumber]));
+    }
 
     // Claves de misión estables (por _id, nivel + tipo + orden, o tipo)
     PromotionLevelTemplate.assignMissionKeys([doc], prev ? [prev] : []);
@@ -2561,6 +2592,20 @@ exports.upsertClubLevelOverrides = async (req, res) => {
           : null;
       }
     });
+
+    // Premio para menores: solo en los niveles activos que son nuevos o que se
+    // activan ahora. Los que ya estaban activos sin tocarse (p. ej. al eliminar
+    // otro nivel) no bloquean el guardado.
+    const missingMinor = docsToInsert
+      .filter((d) => {
+        if (!isOfferedLevelDoc(d) || hasMinorRewardConfigured(d)) return false;
+        const prev = prevByLevel.get(Number(d.levelNumber));
+        return !prev || !isOfferedLevelDoc(prev);
+      })
+      .map((d) => Number(d.levelNumber));
+    if (missingMinor.length) {
+      return res.status(400).json(minorRewardRequiredError(missingMinor));
+    }
 
     // Claves de misión ESTABLES: se conservan las que ya había (por _id o por
     // nivel + tipo + orden) aunque el portal no mande el _id de las misiones.
