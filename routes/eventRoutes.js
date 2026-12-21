@@ -1559,11 +1559,15 @@ function pseudoReqFromBase(base) {
  * Revisión con IA de una foto ya guardada (se ejecuta en segundo plano).
  *  - Moderación bloquea      -> status 'rejected' y se BORRA el archivo, con CUALQUIER confianza.
  *  - Misión no cumplida      -> status 'rejected' (archivo conservado), solo si seguía 'pending'.
- *  - IA aprueba una MISIÓN con confianza >= PHOTO_REVIEW_AUTO_APPROVE_MIN (0.90)
- *                            -> status 'approved' automáticamente, mismo camino que el club
- *                               (notificaciones + avance de la misión), reviewSource 'ai'.
- *  - IA aprueba con menos confianza, o foto del MURO -> sigue 'pending' para el club
- *    (en el muro la IA solo hace moderación: su 'approved' = "nada prohibido").
+ *  - Foto normal (sin misión): la IA valora además si encaja en NightVibe
+ *    (personas en ambiente de fiesta); no encaja -> 'rejected' como una misión no
+ *    cumplida (archivo conservado PHOTO_REJECTED_AI_GRACE_DAYS para que el club
+ *    pueda rectificar).
+ *  - IA aprueba (misión cumplida o foto normal que encaja) con confianza >=
+ *    PHOTO_REVIEW_AUTO_APPROVE_MIN (0.90) -> status 'approved' automáticamente,
+ *    mismo camino que el club (notificaciones + avance de la misión, si la hay),
+ *    reviewSource 'ai'.
+ *  - IA aprueba con menos confianza -> sigue 'pending' para el club.
  *  - needs_review / fallo    -> sigue 'pending'.
  * Las decisiones de la IA solo se aplican si la foto sigue 'pending': nunca pisan
  * una decisión del club (salvo el bloqueo por moderación, que siempre actúa).
@@ -1576,6 +1580,7 @@ async function runPhotoReview({ eventId, photoId, imagePath, isMissionPhoto, pho
     photoCriteriaExclude,
     // aiReasonUser en el idioma de quien sube la foto (sin idioma = es); aiReason, siempre en español
     language: await languageForUser(uploaderId),
+    wallFit: !isMissionPhoto, // foto normal: ¿encaja en NightVibe?
     logContext: { eventId: String(eventId), photoId },
   });
 
@@ -1650,11 +1655,10 @@ async function runPhotoReview({ eventId, photoId, imagePath, isMissionPhoto, pho
       }
     }
 
-    // Aprobación AUTOMÁTICA: solo fotos de MISIÓN, solo con confianza alta.
+    // Aprobación AUTOMÁTICA (misión o foto normal), solo con confianza alta.
     const minConfidence = getAutoApproveMin();
     if (
       result.status === "approved" &&
-      isMissionPhoto &&
       typeof result.confidence === "number" &&
       result.confidence >= minConfidence
     ) {
@@ -1685,7 +1689,7 @@ async function runPhotoReview({ eventId, photoId, imagePath, isMissionPhoto, pho
             photo,
           });
         }
-        console.log("[photoReview] foto de misión APROBADA automáticamente", {
+        console.log(`[photoReview] foto ${isMissionPhoto ? "de misión" : "normal"} APROBADA automáticamente`, {
           eventId: String(eventId),
           photoId,
           confidence: result.confidence,
@@ -1695,8 +1699,8 @@ async function runPhotoReview({ eventId, photoId, imagePath, isMissionPhoto, pho
       }
     }
 
-    // approved sin aprobación automática (muro, poca confianza o el club ya
-    // decidió), needs_review, o rechazo cuando el club ya decidió: solo datos de la IA.
+    // approved sin aprobación automática (poca confianza o el club ya decidió),
+    // needs_review, o rechazo cuando el club ya decidió: solo datos de la IA.
     await Event.updateOne({ _id: eventId, "photos.photoId": photoId }, { $set: ai });
   } catch (e) {
     console.warn("[photoReview] no se pudo guardar el resultado:", e?.message || e, { eventId: String(eventId), photoId });

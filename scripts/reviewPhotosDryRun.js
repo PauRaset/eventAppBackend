@@ -11,7 +11,8 @@
 //   --model <m>          haiku | sonnet | opus | <id de modelo>. Varios separados por
 //                        comas para comparar: --model haiku,sonnet,opus
 //                        (por defecto: PHOTO_REVIEW_MODEL o claude-haiku-4-5)
-//   --criteria "<texto>" criterio de misión para TODAS las fotos (sin él: solo moderación)
+//   --criteria "<texto>" criterio de misión para TODAS las fotos (sin él: como una foto
+//                        normal, moderación + si encaja en NightVibe, igual que en la app)
 //   --exclude "<texto>"  exclusión para TODAS las fotos
 //   --labels <f.json>    criterio y resultado esperado por foto:
 //                        { "foto1.jpg": { "criteria": "...", "exclude": "...",
@@ -159,6 +160,7 @@ async function main() {
         imagePath: path.join(folder, file),
         photoCriteria,
         photoCriteriaExclude,
+        wallFit: !String(photoCriteria || '').trim(), // sin criterio = foto normal
         model,
         log: false,
       });
