@@ -9,6 +9,8 @@ function httpsGetJson(url, headers = {}) {
       let data = "";
       res.on("data", (c) => (data += c));
       res.on("end", () => {
+        // Un 429 o un 5xx no trae JSON: se devuelve el código para tratarlo aparte
+        if (res.statusCode !== 200) return resolve({ status: res.statusCode, json: null });
         try {
           resolve({ status: res.statusCode, json: JSON.parse(data) });
         } catch (e) {
@@ -93,21 +95,81 @@ async function geocodeGoogle(address, key) {
   };
 }
 
-async function geocodeNominatim(address) {
-  const url =
-    "https://nominatim.openstreetmap.org/search?format=json&limit=1&q=" +
-    encodeURIComponent(address);
-  // Nominatim EXIGE identificarse con un User-Agent propio.
-  const { json } = await httpsGetJson(url, {
+/* ------------------------------------------------------------------
+   Nominatim: política de uso (https://operations.osmfoundation.org/policies/nominatim/)
+   - User-Agent propio que identifica a NightVibe (GEOCODE_USER_AGENT para cambiarlo).
+   - Como máximo 1 petición por segundo EN TODO EL PROCESO: las peticiones esperan
+     en cola (GEOCODE_MIN_INTERVAL_MS, por defecto 1100; nunca menos de 1000).
+   - Resultados en caché 24 h (también los «no encontrado»): repetir una
+     consulta no vuelve a preguntar.
+   - Si responde 429 o 5xx, no se le pregunta nada durante 60 s.
+   El límite es por proceso: el servidor y un script a la vez serían dos.
+------------------------------------------------------------------- */
+const NOMINATIM_URL = "https://nominatim.openstreetmap.org/search";
+const NOMINATIM_COOLDOWN_MS = 60 * 1000;
+const CACHE_TTL_MS = 24 * 3600 * 1000;
+const CACHE_MAX = 500;
+const nominatimCache = new Map(); // url -> { at, value }
+let nominatimQueue = Promise.resolve();
+let lastNominatimAt = 0;
+let nominatimBlockedUntil = 0;
+
+function minIntervalMs() {
+  const n = Number(process.env.GEOCODE_MIN_INTERVAL_MS);
+  // Por debajo de 1000 solo en los tests (NODE_ENV=test)
+  if (Number.isFinite(n) && n >= 0 && (n >= 1000 || process.env.NODE_ENV === "test")) return n;
+  return 1100;
+}
+
+function nominatimHeaders() {
+  return {
     "User-Agent": process.env.GEOCODE_USER_AGENT || "NightVibe/1.0 (tickets@nightvibe.life)",
     "Accept-Language": "es",
-  });
-  if (!Array.isArray(json) || !json.length) return null;
-  const r = json[0];
-  const lat = parseFloat(r.lat);
-  const lng = parseFloat(r.lon);
-  if (Number.isNaN(lat) || Number.isNaN(lng)) return null;
-  return { lat, lng, provider: "nominatim", formatted: r.display_name || "" };
+  };
+}
+
+/** Una petición a Nominatim respetando la cola, la caché y la pausa tras un 429/5xx. */
+function nominatimRequest(params) {
+  const url = `${NOMINATIM_URL}?${new URLSearchParams({ format: "json", limit: "1", ...params })}`;
+  const fromCache = () => {
+    const c = nominatimCache.get(url);
+    return c && Date.now() - c.at < CACHE_TTL_MS ? c : null;
+  };
+  const cached = fromCache();
+  if (cached) return Promise.resolve(cached.value);
+
+  const run = async () => {
+    // Otra petición igual pudo resolverse mientras esta esperaba en la cola
+    const again = fromCache();
+    if (again) return again.value;
+    if (Date.now() < nominatimBlockedUntil) throw new Error("nominatim en pausa tras un 429/5xx");
+    const wait = lastNominatimAt + minIntervalMs() - Date.now();
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    lastNominatimAt = Date.now();
+    const { status, json } = await httpsGetJson(url, nominatimHeaders());
+    if (status === 429 || status >= 500) {
+      nominatimBlockedUntil = Date.now() + NOMINATIM_COOLDOWN_MS;
+      throw new Error(`nominatim respondió ${status}`);
+    }
+    if (status !== 200) throw new Error(`nominatim respondió ${status}`);
+    const r = Array.isArray(json) && json.length ? json[0] : null;
+    const lat = r ? parseFloat(r.lat) : NaN;
+    const lng = r ? parseFloat(r.lon) : NaN;
+    const value = Number.isNaN(lat) || Number.isNaN(lng)
+      ? null
+      : { lat, lng, provider: "nominatim", formatted: r.display_name || "" };
+    if (nominatimCache.size >= CACHE_MAX) nominatimCache.delete(nominatimCache.keys().next().value);
+    nominatimCache.set(url, { at: Date.now(), value });
+    return value;
+  };
+  // En cola: una detrás de otra, aunque lleguen a la vez
+  const p = nominatimQueue.then(run, run);
+  nominatimQueue = p.catch(() => {});
+  return p;
+}
+
+async function geocodeNominatim(address) {
+  return nominatimRequest({ q: address });
 }
 
 /**
@@ -146,3 +208,8 @@ function applyGeo(target, geo, sourceAddressFallback) {
 }
 
 module.exports = { geocodeAddress, applyGeo, buildAddress };
+// Para los tests: vaciar la caché y la pausa
+Object.defineProperty(module.exports, "_resetNominatim", {
+  value: () => { nominatimCache.clear(); nominatimBlockedUntil = 0; lastNominatimAt = 0; },
+  enumerable: false,
+});
