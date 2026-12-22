@@ -21,12 +21,59 @@ function httpsGetJson(url, headers = {}) {
   });
 }
 
-/** Construye la cadena de búsqueda a partir de los campos sueltos. */
+// Comparación sin acentos ni mayúsculas y con los espacios normalizados
+const normPart = (s) =>
+  String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/**
+ * ¿El trozo `text` ya incluye `part`? Sin acentos ni mayúsculas y con palabras
+ * completas («Mar» no está en «Mataró»):
+ *  - un código postal (4-5 cifras), en cualquier sitio: «Pg. Marítim 12 08870 Sitges»;
+ *  - lo demás (ciudad, país), si es el trozo entero o su final: «08870 Sitges»,
+ *    pero no «Carrer de Sitges 5», que es una calle.
+ */
+function containsPart(text, part) {
+  const t = normPart(text);
+  const p = normPart(part);
+  if (!p || t === p) return true;
+  const re = /^\d{4,5}$/.test(p)
+    ? new RegExp(`(^|[^a-z0-9])${escapeRe(p)}($|[^a-z0-9])`)
+    : new RegExp(`(^|[^a-z0-9])${escapeRe(p)}$`);
+  return re.test(t);
+}
+
+/** Un trozo de dirección limpio: sin espacios dobles ni comas sobrantes; los trozos internos también. */
+function cleanSegments(value) {
+  return (value || "")
+    .toString()
+    .split(",")
+    .map((s) => s.replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+}
+
+/**
+ * Construye la cadena de búsqueda a partir de los campos sueltos, sin repetir
+ * datos: si la calle (u otro campo) ya contiene el código postal, la ciudad o
+ * el país, no se añaden otra vez. Sin comas ni espacios duplicados.
+ */
+const COUNTRY_NAMES = new Set(["espana", "spain", "espanya", "espagne"]);
+
 function buildAddress({ street, postalCode, city, country }) {
-  return [street, postalCode, city, country || process.env.GEOCODE_COUNTRY || "España"]
-    .map((s) => (s || "").toString().trim())
-    .filter(Boolean)
-    .join(", ");
+  const countryName = cleanSegments(country || process.env.GEOCODE_COUNTRY || "España").join(" ");
+  const isCountry = (seg) => COUNTRY_NAMES.has(normPart(seg)) || normPart(seg) === normPart(countryName);
+  const parts = [];
+  // El país va siempre al final, una vez (aunque la calle ya lo traiga en medio)
+  for (const field of [street, postalCode, city]) {
+    for (const seg of cleanSegments(field).filter((s) => !isCountry(s))) {
+      // Ya está (dentro de otro trozo, o igual): no se repite
+      if (parts.some((p) => containsPart(p, seg))) continue;
+      // Este trozo contiene uno anterior (p. ej. ciudad «08870 Sitges» y CP «08870»): lo sustituye
+      for (let i = parts.length - 1; i >= 0; i--) if (containsPart(seg, parts[i])) parts.splice(i, 1);
+      parts.push(seg);
+    }
+  }
+  if (countryName) parts.push(countryName);
+  return parts.join(", ");
 }
 
 async function geocodeGoogle(address, key) {
