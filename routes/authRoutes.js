@@ -968,6 +968,7 @@ const searchUsersHandler = async (req, res) => {
       id: u._id?.toString?.() || u._id,
       _id: u._id,
       username: publicUsername(u),
+      displayName: publicDisplayName(u), // nombre visible (entityName / entName; si no, el username)
       entityName: u.entityName || u.entName || "",
       role: u.role,
       profilePicture: u.profilePicture || "",

@@ -14,7 +14,7 @@ const User = require("../models/User");
 const Ticket = require("../models/Ticket");
 const { anyAuth } = require("../middlewares/authMiddleware");
 const { resolveViewer, canSee, isAcceptedFollower } = require("../utils/privacy");
-const { publicUsername } = require("../utils/publicName");
+const { publicUsername, publicDisplayName } = require("../utils/publicName");
 const { nextNights } = require("../utils/madridTime");
 const {
   eventSpan,
@@ -35,7 +35,7 @@ const FRIENDS_PREVIEW = 3;
 // Lo que necesita formatEventCard (igual que GET /api/events)
 const CREATOR_FIELDS = "username phoneNumber profilePicture displayName";
 // Lo que lee canSee de cada persona (como GET /api/events/:id/attendees)
-const FRIEND_FIELDS = "username phoneNumber profilePicture isPrivate attendancesVisibility privacySettings suspendedAt blockedUsers";
+const FRIEND_FIELDS = "username entityName entName phoneNumber profilePicture isPrivate attendancesVisibility privacySettings suspendedAt blockedUsers";
 const VALID_TICKET_STATUSES = ["issued", "checked_in"];
 
 /**
@@ -98,7 +98,7 @@ router.get("/summary", anyAuth, async (req, res) => {
       friends = users
         .filter((u) => !hidden.has(String(u._id)))
         .filter((u) => isAcceptedFollower(viewer, u) && canSee(viewer, u, "attendances"))
-        .map((u) => ({ id: String(u._id), username: publicUsername(u), avatarUrl: eventRoutes.absUrlFromUpload(req, u.profilePicture || null) }))
+        .map((u) => ({ id: String(u._id), username: publicUsername(u), displayName: publicDisplayName(u), avatarUrl: eventRoutes.absUrlFromUpload(req, u.profilePicture || null) }))
         .sort((a, b) => a.username.localeCompare(b.username) || a.id.localeCompare(b.id));
     }
 

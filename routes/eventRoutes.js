@@ -2525,8 +2525,9 @@ router.get("/map", optionalUserId, async (req, res) => {
    - Campos públicos de siempre (shapePublicUser): nunca teléfono ni email.
 ------------------------------------------------------------------- */
 // Lo que lee shapePublicUser (igual que antes) + lo que necesita canSee
+// entityName/entName: el nombre visible (displayName de shapePublicUser; antes salía el username)
 const ATTENDEE_FIELDS =
-  "username displayName profilePicture phoneNumber isPrivate attendancesVisibility privacySettings suspendedAt";
+  "username displayName entityName entName profilePicture phoneNumber isPrivate attendancesVisibility privacySettings suspendedAt";
 
 async function attendeesHandler(req, res) {
   try {

@@ -286,7 +286,7 @@ router.get("/me/assignable", anyAuth, ensureUserId, async (req, res) => {
     }
 
     const users = await User.find(filter)
-      .select("_id username phoneNumber profilePicture")
+      .select("_id username entityName entName phoneNumber profilePicture")
       .sort({ username: 1 })
       .limit(limit)
       .lean();
@@ -296,6 +296,7 @@ router.get("/me/assignable", anyAuth, ensureUserId, async (req, res) => {
       users: users.map((u) => ({
         _id: String(u._id),
         username: publicUsername(u),
+        displayName: publicDisplayName(u), // nombre visible (entityName / entName; si no, el username)
         profilePictureUrl: absUrlFromUpload(req, u.profilePicture),
       })),
     });
@@ -1359,13 +1360,16 @@ async function findUsersForAvatars(req, rawIds) {
       { firebaseUid: { $in: ids } },
     ],
   })
-    .select("username displayName phoneNumber profilePicture")
+    .select("username displayName entityName entName phoneNumber profilePicture")
     .lean();
 
   return users.map((u) => ({
     id: String(u._id),
     username: publicUsername(u),
-    displayName: u.displayName ? publicDisplayName(u) : "",
+    // Nombre visible (entityName / entName); "" si no tiene, como antes (la app
+    // usa el vacío para saber que falta). Antes solo miraba displayName, que no
+    // es un campo del esquema: salía siempre "".
+    displayName: u.entityName || u.entName || u.displayName ? publicDisplayName(u) : "",
     profilePicture: u.profilePicture || null,
     avatarUrl: absUrlFromUpload(req, u.profilePicture),
   }));

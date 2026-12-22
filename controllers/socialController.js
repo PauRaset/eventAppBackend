@@ -434,7 +434,7 @@ exports.getFollowers = async (req, res) => {
 
     const u = await User.findById(req.params.id)
       .select(`followers ${PRIVACY_FIELDS}`)
-      .populate('followers', '_id username phoneNumber profilePicture')
+      .populate('followers', '_id username entityName entName phoneNumber profilePicture')
       .lean(); // en bruto: si no, privacy/privateProfile/profilePrivate no se leen
     if (!u) return res.status(404).json({ error: "user_not_found", message: 'Usuario no encontrado' });
     const hide = await blockedSetForRequest(req);
@@ -445,10 +445,10 @@ exports.getFollowers = async (req, res) => {
       return res.status(403).json({ error: "profile_private", message: 'Este perfil es privado' });
     }
 
-    // Misma forma que antes ({ _id, username, profilePicture }); username público, sin teléfono
+    // Como antes ({ _id, username, profilePicture }) + displayName (nombre visible); sin teléfono
     const followers = u.followers.map((f) => {
-      const { phoneNumber, ...pub } = sanitizePublicUser(f);
-      return pub;
+      const { phoneNumber, entityName, entName, ...pub } = sanitizePublicUser(f);
+      return { ...pub, displayName: publicDisplayName(f) };
     });
     res.json({ count: followers.length, followers });
   } catch (err) {
@@ -466,7 +466,7 @@ exports.getFollowing = async (req, res) => {
 
     const u = await User.findById(req.params.id)
       .select(`following followers ${PRIVACY_FIELDS}`)
-      .populate('following', '_id username phoneNumber profilePicture')
+      .populate('following', '_id username entityName entName phoneNumber profilePicture')
       .lean(); // en bruto: si no, privacy/privateProfile/profilePrivate no se leen
     if (!u) return res.status(404).json({ error: "user_not_found", message: 'Usuario no encontrado' });
     const hide = await blockedSetForRequest(req);
@@ -477,10 +477,10 @@ exports.getFollowing = async (req, res) => {
       return res.status(403).json({ error: "profile_private", message: 'Este perfil es privado' });
     }
 
-    // Misma forma que antes ({ _id, username, profilePicture }); username público, sin teléfono
+    // Como antes ({ _id, username, profilePicture }) + displayName (nombre visible); sin teléfono
     const following = u.following.map((f) => {
-      const { phoneNumber, ...pub } = sanitizePublicUser(f);
-      return pub;
+      const { phoneNumber, entityName, entName, ...pub } = sanitizePublicUser(f);
+      return { ...pub, displayName: publicDisplayName(f) };
     });
     res.json({ count: following.length, following });
   } catch (err) {

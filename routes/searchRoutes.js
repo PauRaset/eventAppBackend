@@ -8,7 +8,7 @@ const { accessInfo } = require("../utils/accessType");
 const { ageInfo } = require("../utils/eventAge");
 const { eventAvailability } = require("../utils/stock");
 // Nombres públicos: nunca nada derivado del teléfono (utils/publicName.js)
-const { publicUsername, sanitizePublicUser, NOT_PHONE_DERIVED_USERNAME } = require("../utils/publicName");
+const { publicUsername, publicDisplayName, sanitizePublicUser, NOT_PHONE_DERIVED_USERNAME } = require("../utils/publicName");
 const { anyAuthWithId, optionalAnyAuth } = require("../middlewares/authMiddleware");
 // Privacidad: attendeesCount/iAttend en los eventos (sin enseñar quién va)
 const { attendanceInfo, resolveViewerId, resolveViewer, withoutAttendees } = require("../utils/privacy");
@@ -74,7 +74,7 @@ router.get("/users", anyAuthWithId, userSearchLimiter, async (req, res) => {
     const [total, items] = await Promise.all([
       User.countDocuments(match),
       User.find(match)
-        .select("_id username phoneNumber entName profilePicture role")
+        .select("_id username phoneNumber entityName entName profilePicture role")
         .sort({ username: 1 })
         .skip(skip)
         .limit(pageSize)
@@ -83,7 +83,12 @@ router.get("/users", anyAuthWithId, userSearchLimiter, async (req, res) => {
 
     res.json({
       // username público (nunca del teléfono); el teléfono no sale
-      items: items.map(({ phoneNumber, ...u }) => ({ ...u, username: publicUsername({ ...u, phoneNumber }) })),
+      // + displayName: nombre visible (entityName, si no entName; si no, el username público)
+      items: items.map(({ phoneNumber, entityName, ...u }) => ({
+        ...u,
+        username: publicUsername({ ...u, phoneNumber }),
+        displayName: publicDisplayName({ ...u, entityName, phoneNumber }),
+      })),
       total,
       page,
       pageSize,
