@@ -2010,6 +2010,22 @@ function shapePublicUser(req, u) {
   };
 }
 
+/**
+ * Aviso de geocodificación para el portal: { geocode: "not_found" } si el
+ * evento queda sin coordenadas (no saldría en el mapa) o si la dirección nueva
+ * no se ha encontrado (al editar se conservan las coordenadas anteriores).
+ * Si todo va bien no añade nada: la respuesta es la de siempre.
+ */
+function geocodeWarning(ev, { failedNow = false } = {}) {
+  const coords = ev && ev.location && Array.isArray(ev.location.coordinates) ? ev.location.coordinates : [];
+  const missing = coords.length < 2;
+  if (!missing && !failedNow) return {};
+  if (ev && ev.isPublished !== false) {
+    console.warn(`[geocode] evento ${ev._id} publicado ${missing ? "SIN coordenadas" : "con la dirección nueva sin encontrar"}: «${ev.geoSourceAddress || ""}»`);
+  }
+  return { geocode: "not_found" };
+}
+
 /* ------------------------------------------------------------------
    CREAR EVENTO  (requiere usuario)
 ------------------------------------------------------------------- */
@@ -2143,6 +2159,7 @@ router.post("/", anyAuth, ensureUserId, eventImageUpload, async (req, res) => {
       ...ageInfo(savedEvent), // minAge (sin el campo = 18)
       ...eventAvailability(savedEvent), // soldOut + spotsLeft (sin consultas extra)
       qrPayload: `NV_EVENT:${savedEvent._id}:${savedEvent.qrToken}`,
+      ...geocodeWarning(savedEvent), // geocode: "not_found" si no saldrá en el mapa
     });
   } catch (error) {
     console.error("Error al guardar el evento:", error);
@@ -5498,9 +5515,11 @@ async function updateEventHandler(req, res) {
     const newPostal = update.postalCode !== undefined ? update.postalCode : event.postalCode;
     const newAddress = buildAddress({ street: newStreet, postalCode: newPostal, city: newCity });
 
+    let geocodeFailedNow = false;
     if (newAddress && newAddress !== event.geoSourceAddress) {
       const geo2 = await geocodeAddress({ street: newStreet, postalCode: newPostal, city: newCity });
       applyGeo(update, geo2, newAddress);
+      geocodeFailedNow = !geo2;
     }
 
     // Tandas: nunca se escribe lo que manda el cliente tal cual (podría
@@ -5642,6 +5661,7 @@ async function updateEventHandler(req, res) {
       categories: Array.isArray(updated.categories)
         ? updated.categories
         : parseCategoriesMaybe(updated.categories),
+      ...geocodeWarning(updated, { failedNow: geocodeFailedNow }), // geocode: "not_found"
     };
 
     return res.json(formatted);
