@@ -1866,16 +1866,29 @@ function cleanupUploadedFiles(files) {
   }
 }
 
-/* Proceso de imagen (resize → .jpg) */
+/* Proceso de imagen (resize → .jpg). Lo usan las fotos de la galería (postPhotosHandler). */
 async function processImageToJpg(srcPath, outDir, baseName) {
+  return toJpgWithFallback(srcPath, outDir, baseName, (img) =>
+    img.resize(1080, 1920, { fit: "cover" }).jpeg({ quality: 82 }) // 9:16 vertical (formato del feed)
+  );
+}
+
+/* Portada del evento (crear, PATCH/PUT /:id y POST /:id/image): mantiene la proporción,
+   sin recortar ni ampliar; solo se reduce si algún lado pasa de 1920 px. */
+const COVER_MAX_SIDE_PX = 1920;
+async function processCoverToJpg(srcPath, outDir, baseName) {
+  return toJpgWithFallback(srcPath, outDir, baseName, (img) =>
+    img
+      .resize(COVER_MAX_SIDE_PX, COVER_MAX_SIDE_PX, { fit: "inside", withoutEnlargement: true })
+      .jpeg({ quality: 85 })
+  );
+}
+
+async function toJpgWithFallback(srcPath, outDir, baseName, pipeline) {
   ensureDir(outDir);
   const outPath = path.join(outDir, `${baseName}.jpg`);
   try {
-    await sharp(srcPath)
-      .rotate()
-      .resize(1080, 1920, { fit: "cover" }) // 9:16 vertical (formato del feed)
-      .jpeg({ quality: 82 })
-      .toFile(outPath);
+    await pipeline(sharp(srcPath).rotate()).toFile(outPath);
     return outPath;
   } catch (e) {
     // fallback: copia tal cual si sharp falla (p.ej., formato raro)
@@ -2032,7 +2045,7 @@ router.post("/", anyAuth, ensureUserId, eventImageUpload, async (req, res) => {
 
     if (req.file) {
       const processedDir = ROOT_UPLOADS_DIR;
-      const processedImagePath = await processImageToJpg(
+      const processedImagePath = await processCoverToJpg(
         req.file.path,
         processedDir,
         `resized-${Date.now()}-${path.parse(req.file.originalname).name}`
@@ -5467,7 +5480,7 @@ async function updateEventHandler(req, res) {
     // 3) Imagen (si viene multipart)
     if (req.file) {
       const processedDir = ROOT_UPLOADS_DIR;
-      const processedImagePath = await processImageToJpg(
+      const processedImagePath = await processCoverToJpg(
         req.file.path,
         processedDir,
         `resized-${Date.now()}-${path.parse(req.file.originalname).name}`
@@ -5664,7 +5677,7 @@ router.post("/:id/image", anyAuth, ensureUserId, eventImageUpload, async (req, r
     }
 
     const processedDir = ROOT_UPLOADS_DIR;
-    const processedImagePath = await processImageToJpg(
+    const processedImagePath = await processCoverToJpg(
       req.file.path,
       processedDir,
       `resized-${Date.now()}-${path.parse(req.file.originalname).name}`
