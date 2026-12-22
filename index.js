@@ -211,11 +211,18 @@ app.use(
 );
 
 // Limitar ráfagas para endpoints sensibles
+// GET /api/orders/:id/status queda FUERA de este límite por IP: la app lo
+// consulta cada 1,5 s tras pagar y en la puerta muchos compradores comparten
+// wifi (misma IP). Tiene su propio límite POR USUARIO (orderStatusLimiter).
+// req.path aquí es relativo a /api/orders; Express no distingue mayúsculas ni
+// la barra final, así que el patrón tampoco.
+const ORDER_STATUS_PATH = /^\/[^/]+\/status\/?$/i;
 const createLimiter = rateLimit({
   windowMs: 60 * 1000, // 1 minuto
   max: 60,             // 60 peticiones por IP/min
   standardHeaders: true,
   legacyHeaders: false,
+  skip: (req) => req.method === "GET" && ORDER_STATUS_PATH.test(req.path),
 });
 app.use(["/api/orders"], createLimiter);
 
@@ -746,7 +753,17 @@ app.get("/api/orders/:id", publicOrderLimiter, async (req, res) => {
 
 // GET /api/orders/:id/status  -> app (autenticado, solo el dueño de la orden)
 // Devuelve los ticketIds para pedir el QR con GET /api/events/my-tickets/:ticketId/qr
-app.get("/api/orders/:id/status", anyAuth, ensureUserId, async (req, res) => {
+// 120/min POR USUARIO (después de autenticar: la clave es req.user.id). La app
+// sondea cada 1,5 s (~40/min) y trata el 429 como "sigue esperando".
+const orderStatusLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => "u:" + String(req.user.id),
+  handler: (_req, res) => res.status(429).json({ error: "rate_limited" }),
+});
+app.get("/api/orders/:id/status", anyAuth, ensureUserId, orderStatusLimiter, async (req, res) => {
   try {
     res.set("Cache-Control", "no-store");
 
