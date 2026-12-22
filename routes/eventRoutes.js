@@ -1562,10 +1562,9 @@ const storage = multer.diskStorage({
   },
   filename: (req, file, cb) => cb(null, Date.now() + "_" + file.originalname),
 });
-const upload = multer({ storage });
-
-// Subida de FOTOS de evento (galería, misiones y QR): solo imágenes y como
-// máximo PHOTO_MAX_BYTES por archivo.
+// Subida de FOTOS de evento (galería, misiones y QR) y de la IMAGEN del evento
+// (crear, PATCH/PUT y POST /:id/image): solo imágenes y como máximo
+// PHOTO_MAX_BYTES por archivo.
 //  - Más grande → 413 { error: "photo_too_large", maxBytes, maxMB }
 //  - No es imagen → 415 { error: "photo_invalid_type" }
 // Ojo: la app (dio, MultipartFile.fromFile sin contentType) manda las fotos
@@ -1581,7 +1580,7 @@ function isImageUpload(file) {
   if (mime && mime !== "application/octet-stream" && mime !== "binary/octet-stream") return false;
   return PHOTO_EXTENSIONS.has(path.extname(String(file?.originalname || "")).toLowerCase());
 }
-const photoUploadAny = multer({
+const imageMulter = multer({
   storage,
   limits: { fileSize: PHOTO_MAX_BYTES },
   fileFilter: (_req, file, cb) => {
@@ -1590,25 +1589,30 @@ const photoUploadAny = multer({
     err.code = "PHOTO_INVALID_TYPE";
     return cb(err);
   },
-}).any();
-function photoUpload(req, res, next) {
-  photoUploadAny(req, res, (err) => {
-    if (!err) return next();
-    cleanupUploadedFiles(req.files);
-    if (err.code === "LIMIT_FILE_SIZE") {
-      return res.status(413).json({
-        error: "photo_too_large",
-        message: `La foto es demasiado grande (máximo ${PHOTO_MAX_MB} MB)`,
-        maxBytes: PHOTO_MAX_BYTES,
-        maxMB: PHOTO_MAX_MB,
-      });
-    }
-    if (err.code === "PHOTO_INVALID_TYPE") {
-      return res.status(415).json({ error: "photo_invalid_type", message: "Solo se pueden subir imágenes" });
-    }
-    return next(err); // como antes: otros errores de multer
-  });
+});
+/** Envuelve un middleware de multer con las respuestas de arriba. */
+function withImageLimits(multerMw) {
+  return function imageUpload(req, res, next) {
+    multerMw(req, res, (err) => {
+      if (!err) return next();
+      cleanupUploadedFiles([].concat(req.files || [], req.file ? [req.file] : []));
+      if (err.code === "LIMIT_FILE_SIZE") {
+        return res.status(413).json({
+          error: "photo_too_large",
+          message: `La foto es demasiado grande (máximo ${PHOTO_MAX_MB} MB)`,
+          maxBytes: PHOTO_MAX_BYTES,
+          maxMB: PHOTO_MAX_MB,
+        });
+      }
+      if (err.code === "PHOTO_INVALID_TYPE") {
+        return res.status(415).json({ error: "photo_invalid_type", message: "Solo se pueden subir imágenes" });
+      }
+      return next(err); // como antes: otros errores de multer
+    });
+  };
 }
+const photoUpload = withImageLimits(imageMulter.any());        // fotos del evento (cualquier campo)
+const eventImageUpload = withImageLimits(imageMulter.single("image")); // imagen del evento
 
 /**
  * Efectos de APROBAR una foto, iguales la apruebe el club o la IA:
@@ -1996,7 +2000,7 @@ function shapePublicUser(req, u) {
 /* ------------------------------------------------------------------
    CREAR EVENTO  (requiere usuario)
 ------------------------------------------------------------------- */
-router.post("/", anyAuth, ensureUserId, upload.single("image"), async (req, res) => {
+router.post("/", anyAuth, ensureUserId, eventImageUpload, async (req, res) => {
   try {
     stripGuestListKeys(req.body); // la lista se configura aparte (guest-list-config)
     stripOperatorKeys(req.body, "POST /events");
@@ -5636,11 +5640,11 @@ async function updateEventHandler(req, res) {
 }
 
 // PATCH y PUT -> mismo handler
-router.patch("/:id", anyAuth, ensureUserId, upload.single("image"), updateEventHandler);
-router.put("/:id",   anyAuth, ensureUserId, upload.single("image"), updateEventHandler);
+router.patch("/:id", anyAuth, ensureUserId, eventImageUpload, updateEventHandler);
+router.put("/:id",   anyAuth, ensureUserId, eventImageUpload, updateEventHandler);
 
 // Subir/cambiar imagen principal
-router.post("/:id/image", anyAuth, ensureUserId, upload.single("image"), async (req, res) => {
+router.post("/:id/image", anyAuth, ensureUserId, eventImageUpload, async (req, res) => {
   try {
     const id = req.params.id;
 
