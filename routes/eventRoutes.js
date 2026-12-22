@@ -134,7 +134,7 @@ const { eventAgeBlock, enforceAge, EVENT_AGE_FIELDS } = requireEventAge;
 const eventAge = require("../utils/eventAge");
 const { ageInfo } = eventAge;
 // Privacidad: attendeesCount/iAttend en los listados y canSee en los asistentes
-const { attendanceInfo, resolveViewerId, resolveViewer, canSee, withoutAttendees } = require("../utils/privacy");
+const { attendanceInfo, resolveViewerId, resolveViewer, canSee, isBlocked, withoutAttendees } = require("../utils/privacy");
 // Listados públicos: mismo criterio de visibilidad que la home y el buscador
 // (publicados; sin creadores suspendidos ni con bloqueo con quien consulta)
 const { hiddenUserIds, visibleEventsMatch } = require("../utils/discover");
@@ -2486,6 +2486,8 @@ router.get("/map", optionalUserId, async (req, res) => {
      canSee(viewer, asistente, 'attendances') (utils/privacy.js): perfil
      privado y visibilidad de asistencias de cada uno. Los demás no salen
      (ni como "priv_"): cuentan en hidden. total = asistentes con cuenta.
+   - Las cuentas suspendidas y las bloqueadas (en cualquier dirección) no
+     cuentan ni en total ni en hidden; quien consulta, siempre se ve.
    - Campos públicos de siempre (shapePublicUser): nunca teléfono ni email.
 ------------------------------------------------------------------- */
 // Lo que lee shapePublicUser (igual que antes) + lo que necesita canSee
@@ -2515,8 +2517,14 @@ async function attendeesHandler(req, res) {
           .lean()
       : [];
     const byId = new Map(users.map((u) => [String(u._id), u]));
-    // Mismo orden que en el evento; cuentas borradas que siguen en el array: fuera
-    const existing = ids.map((x) => byId.get(String(x))).filter(Boolean);
+    // Mismo orden que en el evento. Fuera del todo (ni en total ni en hidden):
+    // cuentas borradas que siguen en el array, suspendidas y con bloqueo en
+    // cualquier dirección (resolveViewer trae blockedUsers y blockedBy). Quien
+    // consulta se ve siempre a sí mismo.
+    const viewerId = String(viewer._id);
+    const existing = ids
+      .map((x) => byId.get(String(x)))
+      .filter((u) => u && (String(u._id) === viewerId || (!u.suspendedAt && !isBlocked(viewer, u))));
     const visible = existing.filter((u) => canSee(viewer, u, "attendances"));
 
     return res.json({
