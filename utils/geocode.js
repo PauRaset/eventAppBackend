@@ -169,26 +169,64 @@ function nominatimRequest(params) {
 }
 
 async function geocodeNominatim(address) {
-  return nominatimRequest({ q: address });
+  // Solo resultados de España (GEOCODE_COUNTRYCODES para cambiarlo; vacío = sin filtro)
+  const cc = process.env.GEOCODE_COUNTRYCODES !== undefined ? process.env.GEOCODE_COUNTRYCODES.trim() : "es";
+  return nominatimRequest(cc ? { q: address, countrycodes: cc } : { q: address });
 }
 
 /**
- * Geocodifica una dirección. Nunca lanza: devuelve null si falla,
- * para no bloquear nunca el guardado del evento.
+ * Consultas por orden, de la más precisa a la menos, sin repetir ninguna:
+ *  1) dirección completa (calle, CP, ciudad)
+ *  2) calle + ciudad
+ *  3) código postal + ciudad
+ *  4) solo ciudad
+ * precision: «exact» (con calle), «postal» (CP + ciudad) o «city» (la ciudad).
+ */
+function geocodeQueries({ street, postalCode, city, country } = {}) {
+  const has = (v) => !!String(v || "").trim();
+  const precisionOf = (st, pc) => (has(st) ? "exact" : has(pc) ? "postal" : "city");
+  const list = [
+    { q: buildAddress({ street, postalCode, city, country }), precision: precisionOf(street, postalCode) },
+  ];
+  if (has(city)) {
+    // Calle + ciudad: sin el código postal, aunque venga escrito dentro de la calle
+    const pc = String(postalCode || "").trim();
+    const streetNoPostal = has(pc)
+      ? String(street || "").replace(new RegExp(`(^|[^0-9])${escapeRe(pc)}(?![0-9])`, "g"), "$1")
+      : street;
+    if (has(street)) list.push({ q: buildAddress({ street: streetNoPostal, city, country }), precision: "exact" });
+    if (has(postalCode)) list.push({ q: buildAddress({ postalCode, city, country }), precision: "postal" });
+    list.push({ q: buildAddress({ city, country }), precision: "city" });
+  }
+  const seen = new Set();
+  // Sin calle NI ciudad (solo el país) no merece la pena intentarlo
+  return list.filter((x) => x.q && x.q.split(",").length >= 2 && !seen.has(x.q) && seen.add(x.q));
+}
+
+/**
+ * Geocodifica una dirección. Nunca lanza: devuelve null si no encuentra nada o
+ * falla, para no bloquear nunca el guardado del evento. Si la dirección
+ * completa no da resultado, reintenta con menos datos (geocodeQueries). Si el
+ * proveedor da un error (red, 429, 5xx), no se sigue reintentando.
+ * sourceAddress es siempre la dirección completa: con ella se decide al editar
+ * si hay que volver a geocodificar.
  */
 async function geocodeAddress(parts) {
-  const address = buildAddress(parts);
-  // Sin calle NI ciudad no merece la pena intentarlo
-  if (!address || address.split(",").length < 2) return null;
-  try {
-    const key = process.env.GOOGLE_GEOCODING_KEY;
-    const out = key ? await geocodeGoogle(address, key) : await geocodeNominatim(address);
-    if (!out) return null;
-    return { ...out, sourceAddress: address };
-  } catch (e) {
-    console.error("[geocode] fallo:", e.message, "| dir:", address);
-    return null;
+  const queries = geocodeQueries(parts || {});
+  if (!queries.length) return null;
+  const sourceAddress = queries[0].q;
+  const key = process.env.GOOGLE_GEOCODING_KEY;
+  for (const { q, precision } of queries) {
+    try {
+      const out = key ? await geocodeGoogle(q, key) : await geocodeNominatim(q);
+      if (out) return { ...out, precision, query: q, sourceAddress };
+    } catch (e) {
+      console.error("[geocode] fallo:", e.message, "| dir:", q);
+      return null;
+    }
   }
+  console.warn("[geocode] sin resultado:", queries.map((x) => x.q).join(" | "));
+  return null;
 }
 
 /** Aplica el resultado sobre un documento/objeto de evento. */
@@ -196,6 +234,7 @@ function applyGeo(target, geo, sourceAddressFallback) {
   if (geo) {
     target.location = { type: "Point", coordinates: [geo.lng, geo.lat] };
     target.geoStatus = "ok";
+    target.geoPrecision = geo.precision || "exact";
     target.geoProvider = geo.provider;
     target.geoFormatted = geo.formatted;
     target.geoSourceAddress = geo.sourceAddress;
@@ -207,7 +246,7 @@ function applyGeo(target, geo, sourceAddressFallback) {
   return target;
 }
 
-module.exports = { geocodeAddress, applyGeo, buildAddress };
+module.exports = { geocodeAddress, applyGeo, buildAddress, geocodeQueries };
 // Para los tests: vaciar la caché y la pausa
 Object.defineProperty(module.exports, "_resetNominatim", {
   value: () => { nominatimCache.clear(); nominatimBlockedUntil = 0; lastNominatimAt = 0; },

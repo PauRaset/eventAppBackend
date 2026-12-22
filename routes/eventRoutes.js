@@ -5422,6 +5422,7 @@ function sanitizeUpdate(payload) {
     // Resultado de la geocodificación: se recalcula más abajo con applyGeo
     "location",
     "geoStatus",
+    "geoPrecision",
     "geoProvider",
     "geoFormatted",
     "geoUpdatedAt",
