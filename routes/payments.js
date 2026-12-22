@@ -7,6 +7,7 @@ const Club = require('../models/Club');
 const User = require('../models/User');
 const { reserveStock, releaseStock, sweepExpiredReservations, releaseOrderStock } = require('../utils/stock');
 const { accessTypeOf } = require('../utils/accessType');
+const { clubSellBlock } = require('../utils/clubSellable'); // club_suspended / club_cannot_sell
 const { publicDisplayName } = require('../utils/publicName'); // nombres públicos, nunca del teléfono
 // Comisión de NightVibe por entrada (0,30 € + 5 % por defecto). Única fuente:
 // Event.platformFeeEUR ya no se usa para cobrar.
@@ -926,6 +927,17 @@ async function startDirectCheckout(req, res) {
         });
       }
 
+      // Club o dueño suspendidos, o cuenta de Stripe sin charges_enabled: misma
+      // página que sin cuenta (antes de reservar nada)
+      const sellBlock = await clubSellBlock({ stripe, club, logTag: 'direct', eventId: event._id });
+      if (sellBlock) {
+        return sendInfoPage(res, 400, {
+          title: 'Entradas no disponibles',
+          message: 'El club todavía no puede vender entradas online.',
+          event,
+        });
+      }
+
       // Tema/plantilla para Email + PDF (se aplicará en el webhook)
       const ticketTheme = resolveTicketTheme({ event, club });
   
@@ -1447,6 +1459,8 @@ async function listCheckout(req, res, body, eventId) {
     return res.status(400).json({ error: 'club_not_ready', message: resolved.error });
   }
   const { club, clubId } = resolved;
+  const sellBlock = await clubSellBlock({ stripe, club, logTag: 'list-checkout', eventId: event._id });
+  if (sellBlock) return res.status(400).json(sellBlock);
 
   // 3) Precio de la lista. ⚠️ SIEMPRE de Mongo, nunca del body.
   const unitCents = eurToCents(Number(gl.priceEUR));
@@ -1681,6 +1695,10 @@ router.post('/checkout', anyAuthMw, resolveAppUser, requireOnboarding, checkoutL
       return res.status(400).json({ error: 'club_not_ready', message: resolved.error });
     }
     const { club, clubId } = resolved;
+    // 4b) Club o dueño suspendidos (club_suspended) o cuenta de Stripe sin
+    // charges_enabled (club_cannot_sell). Antes de reservar nada.
+    const sellBlock = await clubSellBlock({ stripe, club, logTag: 'checkout', eventId: event._id });
+    if (sellBlock) return res.status(400).json(sellBlock);
 
     // 5) Precio y tanda. ⚠️ El precio sale SIEMPRE de Mongo, nunca del body.
     let tier = null;
