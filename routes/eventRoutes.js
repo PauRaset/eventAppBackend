@@ -1563,8 +1563,52 @@ const storage = multer.diskStorage({
   filename: (req, file, cb) => cb(null, Date.now() + "_" + file.originalname),
 });
 const upload = multer({ storage });
-// Para aceptar múltiples campos/arrays con nombres distintos:
-const uploadAny = multer({ storage });
+
+// Subida de FOTOS de evento (galería, misiones y QR): solo imágenes y como
+// máximo PHOTO_MAX_BYTES por archivo.
+//  - Más grande → 413 { error: "photo_too_large", maxBytes, maxMB }
+//  - No es imagen → 415 { error: "photo_invalid_type" }
+// Ojo: la app (dio, MultipartFile.fromFile sin contentType) manda las fotos
+// como application/octet-stream. Por eso vale image/* o, si el tipo es
+// octet-stream o no viene, la extensión del nombre (jpg, png, heic…).
+// multer borra el archivo a medio escribir cuando corta la subida.
+const PHOTO_MAX_MB = 15;
+const PHOTO_MAX_BYTES = PHOTO_MAX_MB * 1024 * 1024;
+const PHOTO_EXTENSIONS = new Set([".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".gif"]);
+function isImageUpload(file) {
+  const mime = String(file?.mimetype || "").toLowerCase().trim();
+  if (mime.startsWith("image/")) return true;
+  if (mime && mime !== "application/octet-stream" && mime !== "binary/octet-stream") return false;
+  return PHOTO_EXTENSIONS.has(path.extname(String(file?.originalname || "")).toLowerCase());
+}
+const photoUploadAny = multer({
+  storage,
+  limits: { fileSize: PHOTO_MAX_BYTES },
+  fileFilter: (_req, file, cb) => {
+    if (isImageUpload(file)) return cb(null, true);
+    const err = new Error("photo_invalid_type");
+    err.code = "PHOTO_INVALID_TYPE";
+    return cb(err);
+  },
+}).any();
+function photoUpload(req, res, next) {
+  photoUploadAny(req, res, (err) => {
+    if (!err) return next();
+    cleanupUploadedFiles(req.files);
+    if (err.code === "LIMIT_FILE_SIZE") {
+      return res.status(413).json({
+        error: "photo_too_large",
+        message: `La foto es demasiado grande (máximo ${PHOTO_MAX_MB} MB)`,
+        maxBytes: PHOTO_MAX_BYTES,
+        maxMB: PHOTO_MAX_MB,
+      });
+    }
+    if (err.code === "PHOTO_INVALID_TYPE") {
+      return res.status(415).json({ error: "photo_invalid_type", message: "Solo se pueden subir imágenes" });
+    }
+    return next(err); // como antes: otros errores de multer
+  });
+}
 
 /**
  * Efectos de APROBAR una foto, iguales la apruebe el club o la IA:
@@ -2562,7 +2606,7 @@ router.get("/scan/:token/resolve", anyAuth, ensureUserId, (req, res) =>
   handleQrScanResolve(req, res, req.params.token, "GET /events/scan/:token/resolve")
 );
 
-router.post("/scan/:token/photo", anyAuth, ensureUserId, requireOnboarding, uploadAny.any(), async (req, res, next) => {
+router.post("/scan/:token/photo", anyAuth, ensureUserId, requireOnboarding, photoUpload, async (req, res, next) => {
   try {
     const parsed = parseQrPayloadValue(req.params.token);
 
@@ -4806,9 +4850,9 @@ async function postPhotosHandler(req, res) {
 
 // Acepta cualquier campo / array (evita que Flutter tenga que adivinar)
 // requireOnboarding antes de multer: si se bloquea, no se guarda el archivo
-router.post("/:id/photos", anyAuth, ensureUserId, requireOnboarding, uploadAny.any(), postPhotosHandler);
-router.post("/:id/photos/upload", anyAuth, ensureUserId, requireOnboarding, uploadAny.any(), postPhotosHandler);
-router.post("/:id/upload-photo", anyAuth, ensureUserId, requireOnboarding, uploadAny.any(), postPhotosHandler);
+router.post("/:id/photos", anyAuth, ensureUserId, requireOnboarding, photoUpload, postPhotosHandler);
+router.post("/:id/photos/upload", anyAuth, ensureUserId, requireOnboarding, photoUpload, postPhotosHandler);
+router.post("/:id/upload-photo", anyAuth, ensureUserId, requireOnboarding, photoUpload, postPhotosHandler);
 
 /* ------------------------------------------------------------------
    GALERÍA: DELETE foto(s) (solo propietario)
