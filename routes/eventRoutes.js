@@ -329,15 +329,96 @@ async function createPhotoReactionNotification({ req, event, photo, reactionType
 }
 
 // --- Notification helpers for new approved event photo ---
+// Aviso «fotos nuevas» AGRUPADO: como máximo uno por usuario y evento cada
+// NEW_PHOTO_NOTIF_WINDOW_MS (30 min). La primera foto aprobada crea la
+// notificación y manda el push; las siguientes de esa media hora actualizan esa
+// misma notificación (foto de vista previa, photoId y meta.photoCount, y vuelve
+// a no leída) SIN push. Pasada la media hora, la siguiente foto crea otra.
+// Todo por lotes: una consulta de idiomas, una de avisos recientes, un
+// updateMany, un insertMany y los push de PHOTO_PUSH_BATCH en PHOTO_PUSH_BATCH.
+// Las de un mismo evento van en serie (newPhotoNotifQueue) para que dos fotos
+// aprobadas a la vez no creen dos avisos.
+const NEW_PHOTO_NOTIF_WINDOW_MS = 30 * 60 * 1000;
+const PHOTO_PUSH_BATCH = 20;
+const newPhotoNotifQueue = new Map(); // eventId -> promesa de la última tanda
+
+async function createNewEventPhotoNotificationsNow({ eventId, eventTitle, recipients, photoId, previewImage }) {
+  // La misma foto aprobada otra vez (IA y luego club, por ejemplo): no se avisa de nuevo
+  if (photoId && (await Notification.exists({ type: "new_event_photo", event: eventId, $or: [{ photoId }, { "meta.photoIds": photoId }] }))) return;
+  const now = new Date();
+  const recent = await Notification.find({
+    type: "new_event_photo",
+    event: eventId,
+    user: { $in: recipients },
+    createdAt: { $gte: new Date(now.getTime() - NEW_PHOTO_NOTIF_WINDOW_MS) },
+  })
+    .select("_id user")
+    .lean();
+  const grouped = new Set(recent.map((n) => String(n.user)));
+
+  // Ya avisados en esta media hora: misma notificación, sin push
+  if (recent.length) {
+    await Notification.updateMany(
+      { _id: { $in: recent.map((n) => n._id) } },
+      {
+        $set: { previewImage, photoId, "meta.photoId": photoId, read: false, readAt: null },
+        $inc: { "meta.photoCount": 1 },
+        $addToSet: { "meta.photoIds": photoId },
+      }
+    );
+  }
+
+  const fresh = recipients.filter((userId) => !grouped.has(String(userId)));
+  if (!fresh.length) return;
+  const langs = await languagesForUsers(fresh);
+  const docs = fresh.map((userId) => {
+    // Texto en el idioma de cada destinatario (sin idioma = es)
+    const text = notificationText(langs.get(String(userId)), "new_event_photo", { eventTitle });
+    return {
+      user: userId,
+      event: eventId,
+      photoId,
+      type: "new_event_photo",
+      title: text.title,
+      body: text.body,
+      routeTarget: `event:${eventId}/photos`,
+      previewImage,
+      read: false,
+      readAt: null,
+      pushSent: false,
+      meta: { ...text.meta, photoId, photoIds: [photoId], photoCount: 1 },
+    };
+  });
+  let created = [];
+  try {
+    created = await Notification.insertMany(docs, { ordered: false });
+  } catch (e) {
+    created = Array.isArray(e?.insertedDocs) ? e.insertedDocs : [];
+    console.warn("[notifications] new_event_photo: algunas no se pudieron crear:", e?.message || e);
+  }
+  for (let i = 0; i < created.length; i += PHOTO_PUSH_BATCH) {
+    const batch = created.slice(i, i + PHOTO_PUSH_BATCH);
+    await Promise.all(batch.map((n) => sendPushNotificationToUser(n.user, n)));
+  }
+}
+
+/**
+ * Avisa a los asistentes de una foto aprobada (agrupado, ver arriba). Se puede
+ * esperar (termina cuando están creados los avisos y mandados los push), pero
+ * applyPhotoApprovalEffects NO la espera: va en segundo plano para no ocupar la
+ * cola de revisión de la IA. Nunca lanza.
+ */
 async function createNewEventPhotoNotifications({ req, event, photo }) {
   try {
     if (!event || !photo) return;
 
+    // Todo lo que hace falta se copia YA (req y event pueden cambiar después)
     const eventId = event._id;
+    const eventTitle = event.title;
     const photoId = photo?.photoId || rawPhotoValue(photo) || "";
     const previewImage = absUrlFromUpload(req, rawPhotoValue(photo));
     const uploaderId = photo?.by ? String(photo.by) : null;
-    const ownerId = event.createdBy ? String(event.createdBy) : null;
+    const ownerId = event.createdBy ? String(event.createdBy._id || event.createdBy) : null;
 
     const attendeeIds = Array.isArray(event.attendees)
       ? event.attendees.map((id) => String(id)).filter(Boolean)
@@ -352,48 +433,16 @@ async function createNewEventPhotoNotifications({ req, event, photo }) {
 
     if (!recipients.length) return;
 
-    const langs = await languagesForUsers(recipients);
-    for (const userId of recipients) {
-      // Texto en el idioma de cada destinatario (sin idioma = es)
-      const text = notificationText(langs.get(String(userId)), "new_event_photo", { eventTitle: event.title });
-      const notification = await Notification.findOneAndUpdate(
-        {
-          user: userId,
-          event: eventId,
-          photoId,
-          type: "new_event_photo",
-        },
-        {
-          $set: {
-            title: text.title,
-            body: text.body,
-            routeTarget: `event:${eventId}/photos`,
-            previewImage,
-            read: false,
-            readAt: null,
-            pushSent: false,
-            meta: {
-              ...text.meta,
-              photoId,
-            },
-          },
-          $setOnInsert: {
-            user: userId,
-            event: eventId,
-            photoId,
-            type: "new_event_photo",
-          },
-        },
-        {
-          upsert: true,
-          new: true,
-          setDefaultsOnInsert: true,
-        }
-      );
-
-      if (notification?._id) {
-        await sendPushNotificationToUser(userId, notification);
-      }
+    const key = String(eventId);
+    const prev = newPhotoNotifQueue.get(key) || Promise.resolve();
+    const run = prev
+      .catch(() => {})
+      .then(() => createNewEventPhotoNotificationsNow({ eventId, eventTitle, recipients, photoId, previewImage }));
+    newPhotoNotifQueue.set(key, run);
+    try {
+      await run;
+    } finally {
+      if (newPhotoNotifQueue.get(key) === run) newPhotoNotifQueue.delete(key);
     }
   } catch (e) {
     console.warn("[notifications] createNewEventPhotoNotifications failed:", e?.message || e);
@@ -1524,7 +1573,10 @@ const uploadAny = multer({ storage });
  * `req` solo se usa para construir URLs absolutas (en segundo plano: pseudo-req).
  */
 async function applyPhotoApprovalEffects({ req, event, photo }) {
-  await createNewEventPhotoNotifications({ req, event, photo });
+  // En segundo plano: el aviso a los asistentes (cientos en un evento lleno) no
+  // ocupa la cola de revisión de la IA ni retrasa la respuesta del club.
+  // createNewEventPhotoNotifications copia lo que necesita antes de su primer await.
+  createNewEventPhotoNotifications({ req, event, photo }).catch(() => {});
 
   // Promotions: SOLO para la misión que lleva la foto (sin missionId = foto del
   // muro: no avanza nada).
