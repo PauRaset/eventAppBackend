@@ -8,7 +8,17 @@
 //   node scripts/listFutureEvents.js --unpublish <id,id>     (los pasa a borrador)
 //   node scripts/listFutureEvents.js --republish <id,id>     (los vuelve a publicar)
 //   node scripts/listFutureEvents.js --unpublish <id> --force  (aunque tenga entradas válidas)
+//   node scripts/listFutureEvents.js --past                  (también los ya pasados)
+//   node scripts/listFutureEvents.js --club <clubId o nombre> (solo los de ese club)
+//   (--club y --past se pueden combinar entre sí y con --unpublish / --republish)
 //
+// - --club: _id del documento Club o del usuario club, o parte de su nombre
+//   (Club.name o el nombre de la cuenta club; sin distinguir mayúsculas ni
+//   acentos). Sus eventos son los MISMOS que cuenta su perfil (eventsCount,
+//   utils/clubEvents: criterio unión), pero aquí también salen los borradores.
+//   Solo filtra la tabla: --unpublish / --republish cambian los ids que se den.
+// - --past: añade los eventos que ya terminaron (misma tabla). --unpublish y
+//   --republish funcionan igual con los pasados (avisan de que ya pasó).
 // - "Futuro": termina (endAt) o empieza (startAt / date) a partir de ahora, así
 //   que también salen los que están en curso.
 // - Borrador = isPublished: false. Es lo que ya usa la app: no salen en el
@@ -29,6 +39,7 @@ const User = require("../models/User");
 const Ticket = require("../models/Ticket");
 const Order = require("../models/Order");
 const { publicDisplayName } = require("../utils/publicName");
+const { clubUnionEventsFilter } = require("../utils/clubEvents");
 
 const MONGO_URI = process.env.MONGO_URI || process.env.MONGODB_URI || process.env.DATABASE_URL;
 
@@ -64,6 +75,63 @@ const cut = (s, n) => {
   return t.length > n ? `${t.slice(0, n - 1)}…` : t;
 };
 const pad = (s, n) => String(s).padEnd(n);
+const isHex24 = (s) => /^[a-f0-9]{24}$/i.test(String(s || ""));
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Regex que no distingue mayúsculas ni acentos: "comissio" encuentra «Comissió». */
+function looseRegex(text) {
+  const groups = { a: "aàáâäã", e: "eèéêë", i: "iìíîï", o: "oòóôöõ", u: "uùúûü", n: "nñ", c: "cç" };
+  const src = [...text.normalize("NFD").replace(/[\u0300-\u036f]/g, "")]
+    .map((ch) => {
+      const g = groups[ch.toLowerCase()];
+      return g ? `[${g}${g.toUpperCase()}]` : escapeRe(ch);
+    })
+    .join("");
+  return new RegExp(src, "i");
+}
+
+/**
+ * --club <id o nombre> -> { filter, label }. filter: { $or } con los eventos
+ * del club (criterio unión de utils/clubEvents, el del perfil) o de varios si
+ * el nombre encaja con más de uno. Error si no encuentra ninguno.
+ */
+async function resolveClubFilter(raw) {
+  const q = String(raw || "").trim();
+  if (!q) throw new Error("--club necesita un id o un nombre: --club <clubId o nombre>");
+  const USER_FIELDS = "_id role firebaseUid email entityName entName displayName username phoneNumber";
+  const CLUB_FIELDS = "_id name status ownerUserId managers";
+  let clubs = [];
+  let users = [];
+  if (isHex24(q)) {
+    clubs = await Club.find({ _id: q }).select(CLUB_FIELDS).lean();
+    if (!clubs.length) users = await User.find({ _id: q, role: "club" }).select(USER_FIELDS).lean();
+    if (!clubs.length && !users.length) {
+      const u = await User.findById(q).select("_id role").lean();
+      if (u) throw new Error(`--club ${q}: es un usuario, pero no tiene rol club`);
+    }
+  } else {
+    const rx = looseRegex(q);
+    [clubs, users] = await Promise.all([
+      Club.find({ name: rx }).select(CLUB_FIELDS).lean(),
+      User.find({ role: "club", $or: [{ entityName: rx }, { entName: rx }] }).select(USER_FIELDS).lean(),
+    ]);
+  }
+  if (!clubs.length && !users.length) throw new Error(`--club ${q}: no se encuentra ningún club (ni por _id ni por nombre)`);
+
+  const or = [];
+  const labels = [];
+  for (const c of clubs) {
+    const f = await clubUnionEventsFilter({ club: c });
+    if (f) or.push(...f.$or);
+    labels.push(`Club «${c.name || "(sin nombre)"}» ${c._id} [${c.status || "-"}]`);
+  }
+  for (const u of users) {
+    const f = await clubUnionEventsFilter({ user: u });
+    if (f) or.push(...f.$or);
+    labels.push(`cuenta club «${publicDisplayName(u) || "(sin nombre)"}» ${u._id}`);
+  }
+  return { filter: { $or: or }, label: labels.join(" · ") };
+}
 
 /** Nombre del club: Club.name, o el nombre público de la cuenta que lo creó. */
 async function clubLabel(ev, clubsById, usersById) {
@@ -96,11 +164,25 @@ async function ticketStats(eventIds) {
   return out;
 }
 
-async function listFuture() {
+const futureFilter = (now) => ({
+  $or: [{ endAt: { $gte: now } }, { startAt: { $gte: now } }, { startAt: null, date: { $gte: now } }],
+});
+
+/** ¿Ya terminó? (lo contrario de futureFilter) */
+function isPast(ev, now) {
+  const t = (d) => (d ? new Date(d).getTime() : NaN);
+  const nowMs = now.getTime();
+  if (t(ev.endAt) >= nowMs || t(ev.startAt) >= nowMs) return false;
+  if (!ev.startAt && t(ev.date) >= nowMs) return false;
+  return true;
+}
+
+async function listEvents({ past = false, clubFilter = null } = {}) {
   const now = new Date();
-  const events = await Event.find({
-    $or: [{ endAt: { $gte: now } }, { startAt: { $gte: now } }, { startAt: null, date: { $gte: now } }],
-  })
+  const parts = [];
+  if (!past) parts.push(futureFilter(now));
+  if (clubFilter) parts.push(clubFilter);
+  const events = await Event.find(parts.length ? { $and: parts } : {})
     .select("_id title startAt endAt date isPublished club clubId createdBy ticketsSold capacity accessType")
     .sort({ startAt: 1, date: 1 })
     .lean();
@@ -119,13 +201,20 @@ async function listFuture() {
   const rows = [];
   for (const ev of events) {
     const club = await clubLabel(ev, clubsById, usersById);
-    rows.push({ ev, club, st: stats.get(String(ev._id)) || { valid: 0, used: 0, paidOrders: 0, paidCents: 0 } });
+    rows.push({ ev, club, past: isPast(ev, now), st: stats.get(String(ev._id)) || { valid: 0, used: 0, paidOrders: 0, paidCents: 0 } });
   }
   return rows;
 }
 
-function printRows(rows) {
-  console.log(`Eventos futuros o en curso: ${rows.length} (publicados: ${rows.filter((r) => r.ev.isPublished !== false).length}, borradores: ${rows.filter((r) => r.ev.isPublished === false).length})\n`);
+function printRows(rows, { past = false, clubLabel: which = "" } = {}) {
+  if (which) console.log(`Filtro --club: ${which}`);
+  const totals = `publicados: ${rows.filter((r) => r.ev.isPublished !== false).length}, borradores: ${rows.filter((r) => r.ev.isPublished === false).length}`;
+  if (past) {
+    const nPast = rows.filter((r) => r.past).length;
+    console.log(`Eventos (pasados, en curso y futuros): ${rows.length} (pasados: ${nPast}, futuros o en curso: ${rows.length - nPast}; ${totals})\n`);
+  } else {
+    console.log(`Eventos futuros o en curso: ${rows.length} (${totals})\n`);
+  }
   console.log(
     pad("id", 25) + pad("empieza (Madrid)", 18) + pad("publicado", 10) + pad("entradas", 9) + pad("usadas", 7) +
     pad("pedidos€", 9) + pad("vendidas*", 10) + pad("club", 28) + "título"
@@ -187,14 +276,18 @@ async function main() {
   const unpublishRaw = argValue("--unpublish");
   const republishRaw = argValue("--republish");
   const force = process.argv.includes("--force");
+  const past = process.argv.includes("--past");
+  const clubRaw = argValue("--club");
 
   if (process.argv.includes("--unpublish") && !unpublishRaw) throw new Error("--unpublish necesita ids: --unpublish <id,id>");
   if (process.argv.includes("--republish") && !republishRaw) throw new Error("--republish necesita ids: --republish <id,id>");
   if (unpublishRaw && republishRaw) throw new Error("usa --unpublish o --republish, no los dos a la vez");
+  if (process.argv.includes("--club") && (!clubRaw || clubRaw.startsWith("--"))) throw new Error("--club necesita un id o un nombre: --club <clubId o nombre>");
   if (!MONGO_URI) throw new Error("Falta MONGO_URI en el entorno (.env)");
 
   await mongoose.connect(MONGO_URI, require("../utils/mongoOptions"));
   {
+    const club = clubRaw ? await resolveClubFilter(clubRaw) : null;
     const raw = unpublishRaw || republishRaw;
     if (raw) {
       const { ok, bad } = parseIds(raw);
@@ -206,7 +299,7 @@ async function main() {
     } else {
       console.log("DRY-RUN: solo lista, no cambia nada. Para ocultar: --unpublish <id,id>\n");
     }
-    printRows(await listFuture());
+    printRows(await listEvents({ past, clubFilter: club && club.filter }), { past, clubLabel: club && club.label });
   }
 }
 
