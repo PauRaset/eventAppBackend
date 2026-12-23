@@ -954,6 +954,8 @@ router.get('/:id/moments', optionalAnyAuth, async (req, res) => {
 /* -------------------------------------------------------------
    GET /api/users/:id/club-moments
    Fotos aprobadas subidas por asistentes en eventos creados por un club.
+   Sin las de eventos en borrador (isPublished: false), como el resto del
+   perfil público del club (eventsCount, /:id/events).
 ------------------------------------------------------------- */
 router.get('/:id/club-moments', optionalAnyAuth, async (req, res) => {
   try {
@@ -964,6 +966,7 @@ router.get('/:id/club-moments', optionalAnyAuth, async (req, res) => {
 
     const events = await Event.find({
       createdBy: clubUser._id,
+      isPublished: { $ne: false }, // borradores fuera (los antiguos sin el campo cuentan como publicados)
       photos: { $exists: true, $ne: [] },
     })
       .select('title date image createdBy photos')
