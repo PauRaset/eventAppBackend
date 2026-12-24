@@ -22,8 +22,10 @@ const userSchema = new mongoose.Schema(
     // ---- Identidad básica (mantengo lo que ya tenías) ----
     username: { type: String, required: true, trim: true },
 
-    // email no requerido para permitir alta por teléfono/Firebase
-    email: { type: String, unique: true, sparse: true },
+    // email no requerido para permitir alta por teléfono/Firebase. Único solo
+    // entre los emails de verdad: índice email_unique_partial (abajo).
+    // Al crear por teléfono NO se guarda (campo ausente; ni null ni "").
+    email: { type: String },
 
     // Guardamos SIEMPRE el hash aquí (nunca texto plano).
     // Nota: añadimos un virtual "passwordHash" para compatibilidad.
@@ -235,6 +237,14 @@ userSchema
 // Las dos líneas { phoneNumber: 1 } / { firebaseUid: 1 } que había aquí nunca
 // crearon nada (mismo nombre que el del campo) y con useCreateIndex daban error.
 userSchema.index({ instagram: 1 });
+// Email único PARCIAL: solo cuenta los emails de verdad (texto no vacío). Con
+// el antiguo { unique, sparse } un email null o "" chocaba con otro igual, y
+// con uno único sin sparse (como el de producción) dos cuentas SIN email
+// chocaban: nadie nuevo podía registrarse por teléfono (duplicado_email).
+// Para cambiarlo en una base existente: scripts/fixEmailIndex.js.
+const EMAIL_INDEX_NAME = "email_unique_partial";
+const EMAIL_PARTIAL_FILTER = { email: { $type: "string", $gt: "" } };
+userSchema.index({ email: 1 }, { name: EMAIL_INDEX_NAME, unique: true, partialFilterExpression: EMAIL_PARTIAL_FILTER });
 userSchema.index({ followersCount: 1 });
 userSchema.index({ followingCount: 1 });
 userSchema.index({ followRequestsReceived: 1 });
@@ -775,6 +785,10 @@ userSchema.statics.findOrCreateSpectatorDetailed = async function (uid, phone) {
       if (err && err.code === 11000) {
         const key = Object.keys(err.keyPattern || err.keyValue || {})[0] || "";
         lastReason = key === "phoneNumber" ? "telefono_en_uso_por_otra_cuenta" : key ? `duplicado_${key}` : "duplicado";
+        if (key === "email") {
+          // La cuenta nueva no lleva email: es el índice de email (único sin sparse ni parcial)
+          console.error(`[identity] alta por teléfono bloqueada por el índice único de email (${err.message.match(/index: (\S+)/)?.[1] || "?"}): hay que cambiarlo por el parcial con scripts/fixEmailIndex.js`);
+        }
         continue;
       }
       throw err;
@@ -809,4 +823,6 @@ userSchema.statics.findOrCreateFromFirebase = async function ({ uid, phoneNumber
 };
 
 const User = mongoose.model("User", userSchema);
+User.EMAIL_INDEX_NAME = EMAIL_INDEX_NAME;
+User.EMAIL_PARTIAL_FILTER = EMAIL_PARTIAL_FILTER;
 module.exports = User;
