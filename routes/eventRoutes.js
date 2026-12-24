@@ -2527,7 +2527,7 @@ router.get("/map", optionalUserId, async (req, res) => {
 // Lo que lee shapePublicUser (igual que antes) + lo que necesita canSee
 // entityName/entName: el nombre visible (displayName de shapePublicUser; antes salía el username)
 const ATTENDEE_FIELDS =
-  "username displayName entityName entName profilePicture phoneNumber isPrivate attendancesVisibility privacySettings suspendedAt";
+  "username displayName entityName entName profilePicture phoneNumber role isPrivate attendancesVisibility privacySettings suspendedAt"; // role: un club siempre es público
 
 async function attendeesHandler(req, res) {
   try {

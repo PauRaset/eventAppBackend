@@ -6,7 +6,7 @@ const router = express.Router();
 const User = require("../models/User");
 const Event = require("../models/Event"); // <- para /me/attending
 const { accessInfo } = require("../utils/accessType");
-const { parseBooleanInput, resolveViewer, canSee, isBlocked, withoutAttendees } = require("../utils/privacy"); // isPrivate en /update; canViewContent en /:userId
+const { parseBooleanInput, resolveViewer, canSee, isBlocked, withoutAttendees, isClubAccount, effectiveIsPrivate } = require("../utils/privacy"); // isPrivate en /update; canViewContent en /:userId
 const { cleanBio } = require("../utils/bio"); // bio: máx. 150, sin HTML
 const { blockedIdSet } = require("../utils/blocks"); // búsqueda: sin bloqueados
 const { followState } = require("../utils/followState"); // isFollowing/requestPending/followsMe en /:userId
@@ -611,7 +611,7 @@ router.get("/users/me/attending", anyAuth, ensureUserId, async (req, res) => {
         profilePicture: me.profilePicture,
         instagram: me.instagram,
         bio: me.bio,
-        isPrivate: me.isPrivate,
+        isPrivate: isClubAccount(me) ? false : me.isPrivate, // cuenta club: siempre pública
         followers,
         following,
         followersCount: followers.length,
@@ -674,7 +674,7 @@ router.get("/me", anyAuth, ensureUserId, async (req, res) => {
         profilePicture: meFull.profilePicture,
         instagram: meFull.instagram,
         bio: meFull.bio,
-        isPrivate: meFull.isPrivate,
+        isPrivate: isClubAccount(meFull) ? false : meFull.isPrivate, // cuenta club: siempre pública
         followers,
         following: followingIds, // <- IMPORTANTE
         followingIds,
@@ -784,7 +784,7 @@ router.get("/users/me/following-ids", anyAuth, ensureUserId, async (req, res) =>
         profilePicture: meFull.profilePicture,
         instagram: meFull.instagram,
         bio: meFull.bio,
-        isPrivate: meFull.isPrivate,
+        isPrivate: isClubAccount(meFull) ? false : meFull.isPrivate, // cuenta club: siempre pública
         followers,
         following: followingIds, // <- IMPORTANTE
         followingIds,
@@ -975,7 +975,7 @@ const searchUsersHandler = async (req, res) => {
       profilePictureUrl: absUrlFromUpload(req, u.profilePicture),
       instagram: u.instagram || "",
       bio: u.bio || "",
-      isPrivate: Boolean(u.isPrivate),
+      isPrivate: effectiveIsPrivate(u), // cuenta club: siempre false
     }));
 
     return res.json(formatted);
@@ -1047,7 +1047,7 @@ router.get("/:userId", anyAuth, ensureUserId, async (req, res) => {
       bio: user.bio || "", // se ve siempre, también en un perfil privado
       followersCount: user.followersCount ?? (user.followers || []).length,
       followingCount: user.followingCount ?? (user.following || []).length,
-      isPrivate: !!user.isPrivate,
+      isPrivate: effectiveIsPrivate(user), // cuenta club: siempre false
       canViewContent: canSee(privacyViewer, user, "profile"),
       isFollowing: rel.isFollowing,
       requestPending: rel.requestPending,

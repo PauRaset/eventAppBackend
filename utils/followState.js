@@ -19,8 +19,13 @@ const toOid = (v) => {
   return /^[a-fA-F0-9]{24}$/.test(s) ? new mongoose.Types.ObjectId(s) : null;
 };
 
-/** Perfil privado: los mismos campos que siempre ha mirado el seguimiento. */
+/**
+ * Perfil privado: los mismos campos que siempre ha mirado el seguimiento.
+ * Una cuenta club NUNCA es privada (seguirla es directo), tenga lo que tenga
+ * guardado: hace falta `role` cargado.
+ */
 const isPrivateProfile = (user) =>
+  user?.role !== 'club' &&
   !!(user?.isPrivate || user?.privateProfile || user?.profilePrivate || user?.privacy === 'private');
 
 const inArray = (field, id) => ({ $in: [id, { $ifNull: [`$${field}`, []] }] });
@@ -30,6 +35,7 @@ async function loadSide(User, id, other) {
     { $match: { _id: id } },
     {
       $project: {
+        role: 1,
         isPrivate: 1,
         privateProfile: 1,
         profilePrivate: 1,
@@ -106,6 +112,7 @@ async function followStatesFor(viewer, ids, fields = []) {
     {
       $project: {
         ...Object.fromEntries(fields.map((f) => [f, 1])),
+        role: 1,
         isPrivate: 1,
         privateProfile: 1,
         profilePrivate: 1,
@@ -126,6 +133,7 @@ async function followStatesFor(viewer, ids, fields = []) {
     const isFollowing = !!vid && !isSelf && !!d.inFollowers && following.has(id);
     const rawRequestPending = !!vid && !isSelf && (sent.has(id) || !!d.inRequestsReceived);
     const { inFollowers, inRequestsReceived, privateProfile, profilePrivate, privacy, ...doc } = d; // eslint-disable-line no-unused-vars
+    if (!fields.includes('role')) delete doc.role; // solo para isPrivateProfile
     out.set(id, { doc, isPrivate, isFollowing, requestPending: isPrivate && !isFollowing && rawRequestPending });
   }
   return out;

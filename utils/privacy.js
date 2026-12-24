@@ -31,10 +31,39 @@ const KIND_TO_KEY = {
 const KINDS = ['attendances', 'moments', 'profile'];
 
 const idOf = (u) => (u && u._id != null ? String(u._id) : '');
+
+/**
+ * Las cuentas club (role 'club') son SIEMPRE públicas: perfil, asistencias,
+ * momentos, ubicación y listas, y seguirlas es directo (nunca solicitud),
+ * tengan lo que tengan guardado en isPrivate o en sus visibilidades. Quien
+ * llame tiene que cargar `role` del usuario.
+ */
+const isClubAccount = (u) => !!u && u.role === 'club';
+
+/** isPrivate efectivo para las respuestas: false en cuentas club. */
+const effectiveIsPrivate = (u) => !isClubAccount(u) && !!(u && u.isPrivate === true);
+
+/**
+ * Para las respuestas con los ajustes de la propia cuenta (/me): en una cuenta
+ * club, lo que de verdad aplica (todo público); en las demás, nada (se
+ * devuelve lo guardado, como siempre).
+ */
+function clubPublicPrivacyFields(u) {
+  if (!isClubAccount(u)) return {};
+  const ps = u.privacySettings && typeof u.privacySettings === 'object' ? u.privacySettings : {};
+  return {
+    isPrivate: false,
+    privacySettings: { ...ps, attendancesVisibility: 'public', momentsVisibility: 'public', locationVisibility: 'public' },
+    attendancesVisibility: 'public',
+    momentsVisibility: 'public',
+    locationVisibility: 'public',
+  };
+}
 const hasId = (list, id) => Array.isArray(list) && list.some((x) => String(x && x._id != null ? x._id : x) === id);
 
 /** Visibilidad efectiva de target para una clave (raíz, luego privacySettings, luego el defecto). */
 function visibilityOf(target, key) {
+  if (isClubAccount(target)) return 'public';
   const nested = target && target.privacySettings && typeof target.privacySettings === 'object'
     ? target.privacySettings[key]
     : null;
@@ -86,6 +115,7 @@ function canSee(viewer, target, kind) {
   if (idOf(viewer) === idOf(target)) return true; // uno mismo, siempre
   if (isBlocked(viewer, target)) return false;
   if (target.suspendedAt) return false; // cuenta suspendida por moderación
+  if (isClubAccount(target)) return true; // club: siempre público (con sesión)
 
   const follower = isAcceptedFollower(viewer, target);
   // Perfil privado: quien no es seguidor aceptado no ve nada, diga lo que diga la visibilidad
@@ -236,6 +266,9 @@ function privacyUpdateFromBody(body = {}) {
 }
 
 module.exports = {
+  isClubAccount,
+  effectiveIsPrivate,
+  clubPublicPrivacyFields,
   withoutAttendees,
   parseBooleanInput,
   privacyUpdateFromBody,

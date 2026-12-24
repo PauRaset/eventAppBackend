@@ -6,7 +6,7 @@ const { sendPushNotificationToUser } = require('../utils/sendPushNotification');
 const { notificationText, languageForUser } = require('../utils/notificationText');
 const UserClubPromotionProgress = require('../models/UserClubPromotionProgress');
 // Estado de seguimiento calculado (relación completa, solicitudes) sin cargar listas
-const { followState, followStatesFor } = require('../utils/followState');
+const { followState, followStatesFor, isPrivateProfile } = require('../utils/followState');
 // Bloqueos (las dos direcciones): utils/blocks.js. Se carga al usarse (blocks
 // también usa este controlador).
 const blocks = () => require('../utils/blocks');
@@ -71,14 +71,7 @@ const previewImageForUser = (user) => {
   );
 };
 
-const isPrivateProfile = (user) => {
-  return !!(
-    user?.isPrivate ||
-    user?.privateProfile ||
-    user?.profilePrivate ||
-    user?.privacy === 'private'
-  );
-};
+// isPrivateProfile: el de utils/followState (una cuenta club nunca es privada)
 
 const createFollowNotification = async ({ actor, target, isRequest = false }) => {
   try {
@@ -392,7 +385,7 @@ exports.cancelFollowRequest = followAction('cancelFollowRequest', (req) => req.p
 // ———————————————————————————————————————————————————————————————————————
 // Listas
 // ———————————————————————————————————————————————————————————————————————
-const PRIVACY_FIELDS = 'isPrivate privateProfile profilePrivate privacy';
+const PRIVACY_FIELDS = 'role isPrivate privateProfile profilePrivate privacy'; // role: un club siempre es público
 
 /**
  * ¿Puede quien hace la petición ver las listas (seguidores/seguidos) de `target`?
@@ -737,7 +730,7 @@ const acceptRequestEdge = async (requester, owner, { notifyOwner = true } = {}) 
  */
 exports.acceptAllPendingFollowRequests = async (ownerId) => {
   const owner = await User.findById(oid(ownerId))
-    .select('_id username entityName entName phoneNumber profilePicture followRequestsReceived isPrivate')
+    .select('_id username entityName entName phoneNumber profilePicture followRequestsReceived isPrivate role')
     .lean();
   if (!owner || isPrivateProfile(owner)) return { accepted: 0 };
 

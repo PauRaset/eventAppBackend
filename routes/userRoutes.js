@@ -12,7 +12,7 @@ const Event = require("../models/Event");
 const { accessInfo } = require("../utils/accessType");
 const { ageInfo } = require("../utils/eventAge"); // minAge del evento (M1)
 const { eventAvailability } = require("../utils/stock");
-const { resolveViewer, privacyUpdateFromBody, canSee, visibilityOf, isAcceptedFollower, isBlocked } = require("../utils/privacy");
+const { resolveViewer, privacyUpdateFromBody, canSee, visibilityOf, isAcceptedFollower, isBlocked, effectiveIsPrivate, clubPublicPrivacyFields } = require("../utils/privacy");
 const { normalizeLanguage, languageOf, rememberLanguageFromRequest } = require("../utils/userLanguage");
 const { cleanBio } = require("../utils/bio"); // bio: máx. 150, sin HTML
 const { followState } = require("../utils/followState"); // isFollowing/requestPending/followsMe del perfil
@@ -543,6 +543,7 @@ router.get("/me", anyAuth, ensureUserId, async (req, res) => {
       attendancesVisibility: u.attendancesVisibility || u.privacySettings?.attendancesVisibility || "followers",
       momentsVisibility: u.momentsVisibility || u.privacySettings?.momentsVisibility || "followers",
       locationVisibility: u.locationVisibility || u.privacySettings?.locationVisibility || "private",
+      ...clubPublicPrivacyFields(u), // cuenta club: siempre pública
       createdAt: u.createdAt,
       updatedAt: u.updatedAt,
       // Alta: needsOnboarding, missingOnboarding, underage, birthDate ("YYYY-MM-DD"),
@@ -727,6 +728,7 @@ async function updateMeHandler(req, res) {
       attendancesVisibility: user.attendancesVisibility || user.privacySettings?.attendancesVisibility || "followers",
       momentsVisibility: user.momentsVisibility || user.privacySettings?.momentsVisibility || "followers",
       locationVisibility: user.locationVisibility || user.privacySettings?.locationVisibility || "private",
+      ...clubPublicPrivacyFields(user), // cuenta club: siempre pública
       profilePictureUrl: absUrlFromUpload(req, user.profilePicture || user.avatar || null),
       language: languageOf(user), // campo nuevo: es | ca | en | fr (sin valor = es)
       // Solo si se ha enviado birthDate: la fecha guardada, el estado del alta
@@ -1073,7 +1075,7 @@ router.get('/:id/club-moments', optionalAnyAuth, async (req, res) => {
 router.get("/:id/attending", optionalAnyAuth, async (req, res) => {
   try {
     const user = await User.findOne(userKeyFilter(req.params.id))
-      .select("_id firebaseUid isPrivate followers privacySettings attendancesVisibility suspendedAt")
+      .select("_id firebaseUid role isPrivate followers privacySettings attendancesVisibility suspendedAt") // role: un club siempre es público
       .lean();
     if (!user) return res.status(404).json({ error: "user_not_found", message: "Usuario no encontrado" });
 
@@ -1319,7 +1321,7 @@ router.get("/:id", optionalAnyAuth, async (req, res) => {
       followersCount,
       followingCount,
       attendancesCount,
-      isPrivate: !!user.isPrivate,
+      isPrivate: effectiveIsPrivate(user), // cuenta club: siempre false
       canViewContent,
       isFollowing: rel.isFollowing, // relación completa
       requestPending: rel.requestPending, // solicitud mía pendiente (solo perfil privado)

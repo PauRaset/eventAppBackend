@@ -35,7 +35,7 @@ const FRIENDS_PREVIEW = 3;
 // Lo que necesita formatEventCard (igual que GET /api/events)
 const CREATOR_FIELDS = "username phoneNumber profilePicture displayName";
 // Lo que lee canSee de cada persona (como GET /api/events/:id/attendees)
-const FRIEND_FIELDS = "username entityName entName phoneNumber profilePicture isPrivate attendancesVisibility privacySettings suspendedAt blockedUsers";
+const FRIEND_FIELDS = "username entityName entName phoneNumber profilePicture role isPrivate attendancesVisibility privacySettings suspendedAt blockedUsers";
 const VALID_TICKET_STATUSES = ["issued", "checked_in"];
 
 /**
