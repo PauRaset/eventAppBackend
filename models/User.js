@@ -194,6 +194,9 @@ const userSchema = new mongoose.Schema(
 
     // ---- Moderación (POST /api/admin/reports/:id/resolve suspend_user) ----
     suspendedAt: { type: Date, default: null },
+    // Motivo, solo si lo pone un script (scripts/listUsers.js --suspend: «cuenta
+    // de prueba»). select:false: no sale en ninguna respuesta.
+    suspendedReason: { type: String, select: false },
 
     // ---- Reset / creación de contraseña (nuevo) ----
     resetPasswordToken: { type: String, index: true },
