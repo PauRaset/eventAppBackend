@@ -684,6 +684,8 @@ userSchema.statics.findOrCreateSpectatorDetailed = async function (uid, phone) {
   if (!firebaseUid) throw new Error("findOrCreateSpectator: falta el uid de Firebase");
   const phoneNumber = cleanPhone(phone);
 
+  let lastReason = null; // motivo para el log si no se resuelve
+  let lastAccounts = [];
   for (let attempt = 0; attempt < 3; attempt += 1) {
     // 1) Por uid
     const byUid = await User.findOne({ firebaseUid });
@@ -704,19 +706,36 @@ userSchema.statics.findOrCreateSpectatorDetailed = async function (uid, phone) {
       return { user: byUid, created: false };
     }
 
-    // 2) Cuenta antigua por teléfono (mismo criterio que antes)
+    // 2) Cuenta antigua por el teléfono verificado del token (utils/identityLink):
+    //    una sola cuenta con ese teléfono (en cualquier formato), sin uid o con
+    //    un uid que ya no existe en Firebase, y no eliminada -> se le vincula el
+    //    uid. Antes solo con el teléfono exacto y firebaseUid null: con "" o con
+    //    el teléfono en otro formato no se vinculaba y la creación chocaba.
     if (phoneNumber) {
-      const byPhone = await User.findOne({ phoneNumber });
-      if (byPhone) {
-        if (byPhone.firebaseUid) return { user: byPhone, created: false };
-        const linked = await User.findOneAndUpdate(
-          { _id: byPhone._id, firebaseUid: { $in: [null] } },
-          { $set: { firebaseUid } },
-          { new: true }
-        );
-        if (linked) return { user: linked, created: false };
-        continue; // otra petición la vinculó entretanto: se vuelve a leer
+      const { linkByVerifiedPhone } = require("../utils/identityLink");
+      const r = await linkByVerifiedPhone(firebaseUid, phoneNumber, { where: "findOrCreateSpectator" });
+      if (r.user) return { user: r.user, created: false };
+      lastReason = r.reason;
+      lastAccounts = r.accounts || [];
+      // Como antes: la cuenta con ese teléfono tiene otro uid que sigue en
+      // Firebase -> se devuelve esa cuenta, sin cambiarle el uid
+      if (r.reason === "uid_distinto_activo" && r.other) {
+        const other = await User.findById(r.other._id);
+        if (other) return { user: other, created: false };
       }
+      if (r.reason === "carrera") continue; // otra petición la cambió: se vuelve a leer
+      if (r.reason === "cuenta_eliminada") {
+        // El uid del token es el eliminado: el mismo error de siempre (401 account_deleted)
+        const DeletedAccount = require("./DeletedAccount");
+        if (await DeletedAccount.isDeletedUid(firebaseUid)) {
+          const err = new Error("findOrCreateSpectator: cuenta eliminada");
+          err.code = "ACCOUNT_DELETED";
+          throw err;
+        }
+      }
+      // Con una cuenta implicada (compartido, eliminada, Firebase sin
+      // responder) no se crea otra con el mismo teléfono
+      if (["telefono_compartido", "cuenta_eliminada", "firebase_no_disponible"].includes(r.reason)) break;
     }
 
     // 3) Crear (atómico). Nunca para un uid cuya cuenta se ha eliminado (o se
@@ -753,14 +772,24 @@ userSchema.statics.findOrCreateSpectatorDetailed = async function (uid, phone) {
       return { user, created };
     } catch (err) {
       // Otra petición creó el usuario (firebaseUid) o usó el teléfono a la vez
-      if (err && err.code === 11000) continue;
+      if (err && err.code === 11000) {
+        const key = Object.keys(err.keyPattern || err.keyValue || {})[0] || "";
+        lastReason = key === "phoneNumber" ? "telefono_en_uso_por_otra_cuenta" : key ? `duplicado_${key}` : "duplicado";
+        continue;
+      }
       throw err;
     }
   }
 
   const last = await User.findOne({ firebaseUid });
   if (last) return { user: last, created: false };
-  throw new Error("findOrCreateSpectator: no se pudo resolver el usuario");
+  const reason = lastReason || "desconocido";
+  const { logIdentity } = require("../utils/identityLink");
+  logIdentity("warn", reason, { accounts: lastAccounts, where: "findOrCreateSpectator" });
+  const err = new Error(`findOrCreateSpectator: no se pudo resolver el usuario (motivo: ${reason})`);
+  err.code = "USER_UNRESOLVED";
+  err.reason = reason;
+  throw err;
 };
 
 /** Igual que findOrCreateSpectatorDetailed, pero devuelve solo el usuario. */

@@ -163,6 +163,14 @@ async function resolveViewer(req) {
       or.push({ firebaseUid: k });
     }
     viewer = await User.findOne({ $or: or }).select(VIEWER_FIELDS).lean();
+    // Token de Firebase válido sin cuenta por uid: cuenta antigua sin
+    // firebaseUid (o con otro) -> se vincula por el teléfono del token, sin crear
+    const fb = req && req.firebaseUser;
+    if (!viewer && fb && fb.uid) {
+      const { ensureFirebaseLinked } = require('./identityLink');
+      await ensureFirebaseLinked(String(fb.uid), fb.phone || fb.phone_number || fb.phoneNumber || null, 'resolveViewer');
+      viewer = await User.findOne({ firebaseUid: String(fb.uid) }).select(VIEWER_FIELDS).lean();
+    }
     if (viewer) {
       // Quién ha bloqueado al viewer (índice blockedUsers.user): para isBlocked
       const by = await User.find({ 'blockedUsers.user': viewer._id }).select('_id').lean();

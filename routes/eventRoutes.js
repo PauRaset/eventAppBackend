@@ -23,6 +23,7 @@ const { reviewPhoto, enqueuePhotoReview, getAutoApproveMin } = require("../utils
 const { purgeRejectedPhoto } = require("../utils/rejectedPhotos"); // foto rechazada = sin archivo
 const { makeToken } = require("../utils/ticketToken");
 const User = require("../models/User");
+const { ensureFirebaseLinked } = require("../utils/identityLink"); // cuentas antiguas sin firebaseUid
 const Notification = require("../models/Notification");
 const { sendPushNotificationToUser } = require("../utils/sendPushNotification");
 const { notificationText, languageForUser, languagesForUsers } = require("../utils/notificationText");
@@ -791,6 +792,7 @@ async function anyAuth(req, res, next) {
       email: decoded.email || null,
       emailVerified: decoded.email_verified === true,
     };
+    await ensureFirebaseLinked(decoded.uid, req.firebaseUser.phone, `${req.method} /api/events${req.path}`); // cuenta antigua sin uid
     return next();
   } catch (_) {
     // No era (o no válido) como Firebase -> usar tu JWT clásico
@@ -836,7 +838,12 @@ async function optionalUserId(req, res, next) {
       };
 
       req.user = { id: user._id.toString() };
-    } catch (_) {}
+    } catch (err) {
+      // Token no válido: anónimo, sin log (como siempre). Usuario sin resolver: con el motivo
+      if (err && err.code === "USER_UNRESOLVED") {
+        console.warn(`[optionalUserId] sigue como anónimo: ${err.message} · ${req.method} /api/events${req.path}`);
+      }
+    }
 
     return next();
   } catch (e) {

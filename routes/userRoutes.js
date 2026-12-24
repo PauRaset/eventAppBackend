@@ -8,6 +8,7 @@ const sharp = require("sharp");
 const mongoose = require("mongoose");
 
 const User = require("../models/User");
+const { ensureFirebaseLinked } = require("../utils/identityLink"); // cuentas antiguas sin firebaseUid
 const Event = require("../models/Event");
 const { accessInfo } = require("../utils/accessType");
 const { ageInfo } = require("../utils/eventAge"); // minAge del evento (M1)
@@ -124,6 +125,7 @@ async function anyAuth(req, res, next) {
       displayName: decoded.name || null,
       photoURL: decoded.picture || null,
     };
+    await ensureFirebaseLinked(decoded.uid, req.firebaseUser.phone, `${req.method} /api/users${req.path}`); // cuenta antigua sin uid
     return next();
   } catch (_) {
     // no era Firebase válido -> usa tu JWT
@@ -145,6 +147,7 @@ async function optionalAnyAuth(req, res, next) {
         displayName: decoded.name || null,
         photoURL: decoded.picture || null,
       };
+      await ensureFirebaseLinked(decoded.uid, req.firebaseUser.phone, `${req.method} /api/users${req.path}`); // cuenta antigua sin uid
       return next();
     } catch (_) {
       // no era Firebase válido -> probamos JWT propio

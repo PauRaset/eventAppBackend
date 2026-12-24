@@ -10,6 +10,7 @@ const rateLimit = require('express-rate-limit');
 const router = express.Router();
 
 const User = require('../models/User');
+const { ensureFirebaseLinked } = require('../utils/identityLink'); // cuentas antiguas sin firebaseUid
 const DeletedAccount = require('../models/DeletedAccount');
 const { anyAuth, ensureUserId, extractIdToken, absUrlFromUpload } = require('./userRoutes');
 const { deleteAccount, upcomingTickets } = require('../utils/accountDeletion');
@@ -69,6 +70,9 @@ router.post('/me/delete', deleteLimiter, async (req, res) => {
       return res.status(401).json({ ok: false, reason: 'reauth_required', message: 'Vuelve a verificar tu teléfono' });
     }
     const uid = decoded.uid;
+    // Cuenta antigua sin firebaseUid: se vincula por el teléfono del token
+    // (nunca a una eliminada) para poder borrarla
+    await ensureFirebaseLinked(uid, decoded.phone_number || decoded.phoneNumber, 'POST /api/users/me/delete');
 
     const user = await User.findOne({ firebaseUid: uid })
       .select('_id firebaseUid role')

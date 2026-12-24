@@ -3,6 +3,10 @@ const jwt = require('jsonwebtoken');
 const admin = require('./firebaseAdmin');
 // Logs de token no válido: ruta + tipo de token, nunca el token
 const { tokenLogContext } = require('../utils/tokenLog');
+// Cuenta antigua sin firebaseUid (o con otro): se vincula por el teléfono del token
+const { ensureFirebaseLinked } = require('../utils/identityLink');
+const linkFromToken = (decoded, req) =>
+  ensureFirebaseLinked(decoded && decoded.uid, decoded && (decoded.phone_number || decoded.phoneNumber), `${req.method} ${req.baseUrl || ''}${req.path || ''}`);
 
 /* ───────────────────────────── Helpers ───────────────────────────── */
 
@@ -104,6 +108,7 @@ async function verifyFirebaseIdToken(req, res, next) {
       const decoded = await admin.auth().verifyIdToken(idToken);
       req.firebaseUser = decoded; // uid, phone_number, etc.
       attachUserId(req, decoded.uid);
+      await linkFromToken(decoded, req);
       return next();
     } catch (fbErr) {
       // 2) Si falla como Firebase, puede que nos hayan mandado NUESTRO JWT con "Bearer"
@@ -146,6 +151,7 @@ async function anyAuth(req, res, next) {
       const decoded = await admin.auth().verifyIdToken(idToken);
       req.firebaseUser = decoded;
       attachUserId(req, decoded.uid);
+      await linkFromToken(decoded, req);
       return next();
     } catch (error) {
       fbError = error;
@@ -188,6 +194,7 @@ async function optionalAnyAuth(req, _res, next) {
       const decoded = await admin.auth().verifyIdToken(idToken);
       req.firebaseUser = decoded;
       attachUserId(req, decoded.uid);
+      await linkFromToken(decoded, req);
     } catch (error) {
       // Silencioso: es opcional
       console.warn('[authMiddleware:optionalAnyAuth] Firebase token inválido:', error?.message || error, '·', tokenLogContext(req, idToken));
@@ -225,9 +232,10 @@ function authenticateToken(req, res, next) {
     return admin
       .auth()
       .verifyIdToken(bearer)
-      .then((decoded) => {
+      .then(async (decoded) => {
         req.firebaseUser = decoded;
         attachUserId(req, decoded.uid);
+        await linkFromToken(decoded, req);
         next();
       })
       .catch((err) => {
