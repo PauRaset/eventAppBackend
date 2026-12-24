@@ -57,6 +57,30 @@ function cleanSegments(value) {
 }
 
 /**
+ * Quita de la calle lo que no ayuda al geocodificador: «s/n», «S/N», «s.n.»,
+ * «sin número», «sense número», «sn» al final, y el punto kilométrico («km 3»,
+ * «Km. 3,5», «km: 12.4», «kilómetro 3», «PK 3», «p.k. 3»). Sin comas ni
+ * guiones sueltos al principio o al final.
+ */
+const STREET_NOISE = [
+  /(^|[\s,(])s\s*\/\s*n(?:[uú]m\.?)?(?=$|[\s,).])\.?/gi, // s/n, S/N, s / n, s/núm.
+  /(^|[\s,(])s\.\s*n\.?(?=$|[\s,)])/gi, // s.n.
+  /(^|[\s,(])s(?:in|ense)\s+n[uú]m(?:ero|\.)?(?=$|[\s,).])/gi, // sin número, sense número, sin núm.
+  /(^|[\s,(])sn\.?(?=\s*(?:,|\)|$))/gi, // «sn» al final de un trozo
+  /(^|[\s,(])(?:km|kms|kil[oó]metro|p\.?\s?k)\s*[.:]?\s*\d+(?:[.,]\d+)?(?=$|[\s,).])/gi, // km 3, Km. 3,5, PK 3
+];
+function cleanStreet(street) {
+  let s = String(street || "");
+  for (const re of STREET_NOISE) s = s.replace(re, "$1");
+  return s
+    .replace(/\(\s*\)/g, " ")
+    .replace(/\s*,\s*(?=,)/g, "")
+    .replace(/\s+/g, " ")
+    .replace(/^[\s,;\-–]+|[\s,;\-–]+$/g, "")
+    .trim();
+}
+
+/**
  * Construye la cadena de búsqueda a partir de los campos sueltos, sin repetir
  * datos: si la calle (u otro campo) ya contiene el código postal, la ciudad o
  * el país, no se añaden otra vez. Sin comas ni espacios duplicados.
@@ -210,7 +234,8 @@ async function geocodeNominatim(address) {
 /**
  * Consultas por orden, de la más precisa a la menos, sin repetir ninguna:
  *  1) dirección completa (calle, CP, ciudad)
- *  2) calle + ciudad
+ *  1b) la misma sin «s/n», «km X»… (cleanStreet), si cambia algo
+ *  2) calle (también sin «s/n», «km X»…) + ciudad
  *  3) código postal + ciudad
  *  4) solo ciudad
  * precision: «exact» (con calle), «postal» (CP + ciudad) o «city» (la ciudad).
@@ -218,16 +243,18 @@ async function geocodeNominatim(address) {
 function geocodeQueries({ street, postalCode, city, country } = {}) {
   const has = (v) => !!String(v || "").trim();
   const precisionOf = (st, pc) => (has(st) ? "exact" : has(pc) ? "postal" : "city");
+  const clean = cleanStreet(street);
   const list = [
     { q: buildAddress({ street, postalCode, city, country }), precision: precisionOf(street, postalCode) },
+    { q: buildAddress({ street: clean, postalCode, city, country }), precision: precisionOf(clean, postalCode) },
   ];
   if (has(city)) {
     // Calle + ciudad: sin el código postal, aunque venga escrito dentro de la calle
     const pc = String(postalCode || "").trim();
     const streetNoPostal = has(pc)
-      ? String(street || "").replace(new RegExp(`(^|[^0-9])${escapeRe(pc)}(?![0-9])`, "g"), "$1")
-      : street;
-    if (has(street)) list.push({ q: buildAddress({ street: streetNoPostal, city, country }), precision: "exact" });
+      ? clean.replace(new RegExp(`(^|[^0-9])${escapeRe(pc)}(?![0-9])`, "g"), "$1")
+      : clean;
+    if (has(clean)) list.push({ q: buildAddress({ street: streetNoPostal, city, country }), precision: "exact" });
     if (has(postalCode)) list.push({ q: buildAddress({ postalCode, city, country }), precision: "postal" });
     list.push({ q: buildAddress({ city, country }), precision: "city" });
   }
@@ -300,7 +327,7 @@ function applyGeo(target, geo, sourceAddressFallback) {
   return target;
 }
 
-module.exports = { geocodeAddress, applyGeo, buildAddress, geocodeQueries, googlePrecision };
+module.exports = { geocodeAddress, applyGeo, buildAddress, geocodeQueries, googlePrecision, cleanStreet };
 // Para los tests: vaciar la caché y la pausa
 Object.defineProperty(module.exports, "_resetNominatim", {
   value: () => { nominatimCache.clear(); nominatimBlockedUntil = 0; lastNominatimAt = 0; },
