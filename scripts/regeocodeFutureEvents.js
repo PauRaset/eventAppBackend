@@ -84,7 +84,7 @@ async function main() {
     `[regeocode] Base de datos ${mongoose.connection.name}` +
       (apply ? "" : lookup ? " — DRY-RUN con consulta al geocodificador, no se escribirá nada" : " — DRY-RUN, no se escribirá nada ni se preguntará al geocodificador")
   );
-  console.log(`[regeocode] Proveedor: ${process.env.GOOGLE_GEOCODING_KEY ? "Google (Nominatim si Google falla o no encuentra nada)" : "Nominatim (OSM)"}`);
+  console.log(`[regeocode] Proveedor: ${process.env.GOOGLE_GEOCODING_KEY ? "Google (Places si Geocoding no da un punto exacto; Nominatim si Google falla o no encuentra nada)" : "Nominatim (OSM)"}`);
   console.log(`[regeocode] ${all ? "--all: TODOS los eventos futuros o en curso (salvo los de ubicación manual)" : "Solo los que no tienen coordenadas (--all para todos)"}\n`);
 
   const now = new Date();
@@ -119,7 +119,7 @@ async function main() {
     console.log(`  consultas: ${queries.map((q) => `«${q.q}» (${q.precision})`).join(" → ")}`);
     if (!lookup) continue;
 
-    const geo = await geocodeAddress(parts);
+    const geo = await geocodeAddress({ ...parts, name: ev.title });
     if (geo) {
       sum[geo.precision]++;
       console.log(`  ✔ ${geo.precision}: [${geo.lat}, ${geo.lng}] con «${geo.query}» → ${geo.formatted || ""} (${geo.provider})`);

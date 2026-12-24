@@ -2125,7 +2125,7 @@ router.post("/", anyAuth, ensureUserId, eventImageUpload, async (req, res) => {
     // Geocodificamos una sola vez, aquí, para que el mapa no tenga que
     // hacerlo en el móvil. Si falla, el evento se guarda igualmente con
     // geoStatus 'failed' y se puede reintentar luego.
-    const geo = await geocodeAddress({ street, postalCode, city });
+    const geo = await geocodeAddress({ street, postalCode, city, name: title });
     applyGeo(newEvent, geo, buildAddress({ street, postalCode, city }));
 
     // Tandas (opcional). Sin ticketTiers, el evento es legacy (price/capacity).
@@ -5525,7 +5525,10 @@ async function updateEventHandler(req, res) {
 
     let geocodeFailedNow = false;
     if (newAddress && newAddress !== event.geoSourceAddress) {
-      const geo2 = await geocodeAddress({ street: newStreet, postalCode: newPostal, city: newCity });
+      const geo2 = await geocodeAddress({
+        street: newStreet, postalCode: newPostal, city: newCity,
+        name: update.title !== undefined ? update.title : event.title,
+      });
       applyGeo(update, geo2, newAddress);
       geocodeFailedNow = !geo2;
       // Ubicación manual con la dirección cambiada y sin encontrar la nueva:

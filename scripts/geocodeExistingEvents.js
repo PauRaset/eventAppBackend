@@ -81,7 +81,7 @@ async function main() {
       continue;
     }
 
-    const geo = await geocodeAddress({ street, postalCode, city });
+    const geo = await geocodeAddress({ street, postalCode, city, name: title });
 
     const patch = {};
     applyGeo(patch, geo, addr);

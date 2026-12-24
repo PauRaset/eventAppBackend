@@ -3,7 +3,11 @@
 // Proveedor: Google primero si existe GOOGLE_GEOCODING_KEY (region=es,
 // language=es, components=country:ES); Nominatim (OSM) si no hay clave o si
 // Google falla (error, cuota, clave rechazada) o no encuentra nada con ninguna
-// de las consultas. La clave NUNCA sale en los logs.
+// de las consultas. Si Google Geocoding no da un punto exacto (location_type
+// distinto de ROOFTOP / RANGE_INTERPOLATED) y se conoce el nombre del evento,
+// se prueba Google Places (Text Search, API New) con «nombre + dirección» y se
+// usa ese punto si cae dentro del municipio (geoProvider "google_places").
+// La clave NUNCA sale en los logs.
 const https = require("https");
 
 function httpsGetJson(url, headers = {}) {
@@ -23,6 +27,29 @@ function httpsGetJson(url, headers = {}) {
     });
     req.on("timeout", () => req.destroy(new Error("timeout")));
     req.on("error", reject);
+  });
+}
+
+/** POST con cuerpo JSON. -> { status, json } (json también en los errores, si lo trae). */
+function httpsPostJson(url, body, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const data = JSON.stringify(body);
+    const req = https.request(
+      url,
+      { method: "POST", headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(data), ...headers }, timeout: 8000 },
+      (res) => {
+        let out = "";
+        res.on("data", (c) => (out += c));
+        res.on("end", () => {
+          let json = null;
+          try { json = JSON.parse(out); } catch (_) {}
+          resolve({ status: res.statusCode, json });
+        });
+      }
+    );
+    req.on("timeout", () => req.destroy(new Error("timeout")));
+    req.on("error", reject);
+    req.end(data);
   });
 }
 
@@ -130,6 +157,9 @@ function googlePrecision(r) {
   return "city";
 }
 
+/** ¿Punto exacto según Google Geocoding? Solo ROOFTOP o RANGE_INTERPOLATED. */
+const isRooftop = (lt) => lt === "ROOFTOP" || lt === "RANGE_INTERPOLATED";
+
 /** Quita la clave de cualquier texto (por si un error la incluyera). */
 const redactKey = (text, key) => (key ? String(text).split(key).join("***") : String(text));
 
@@ -149,7 +179,103 @@ async function geocodeGoogle(address, key) {
   if (!loc || !Number.isFinite(loc.lat) || !Number.isFinite(loc.lng)) return null;
   const gp = googlePrecision(r);
   if (!gp) return null; // solo «España»
-  return { lat: loc.lat, lng: loc.lng, provider: "google", formatted: r.formatted_address || "", googlePrecision: gp };
+  return {
+    lat: loc.lat, lng: loc.lng, provider: "google", formatted: r.formatted_address || "", googlePrecision: gp,
+    rooftop: isRooftop(r.geometry && r.geometry.location_type),
+  };
+}
+
+/* ------------------------------------------------------------------
+   Google Places API (New), Text Search: solo si Geocoding no ha dado un
+   punto exacto. Una petición por evento como máximo («nombre + dirección»).
+   Clave: GOOGLE_PLACES_KEY o, si no hay, GOOGLE_GEOCODING_KEY (tiene que
+   tener habilitada «Places API (New)»). GEOCODE_PLACES=0 lo desactiva.
+   Si Places rechaza la clave (403) o da otro error, no se le vuelve a
+   preguntar en 10 minutos y se usa el resultado de Geocoding.
+------------------------------------------------------------------- */
+const PLACES_URL = "https://places.googleapis.com/v1/places:searchText";
+const PLACES_FIELDS = "places.displayName,places.formattedAddress,places.location,places.types,places.addressComponents";
+const PLACES_COOLDOWN_MS = 10 * 60 * 1000;
+let placesBlockedUntil = 0;
+// Tipos que no sirven: son la zona, no el sitio (lo mismo que ya da Geocoding)
+const AREA_TYPES = new Set([
+  "locality", "political", "postal_code", "country", "route", "sublocality", "sublocality_level_1",
+  "neighborhood", "administrative_area_level_1", "administrative_area_level_2",
+  "administrative_area_level_3", "administrative_area_level_4", "postal_town", "colloquial_area", "geocode",
+]);
+const MUNICIPALITY_TYPES = ["locality", "postal_town", "administrative_area_level_4", "administrative_area_level_3"];
+
+function placesKey() {
+  if (String(process.env.GEOCODE_PLACES || "").trim() === "0") return "";
+  return String(process.env.GOOGLE_PLACES_KEY || process.env.GOOGLE_GEOCODING_KEY || "").trim();
+}
+
+/** El municipio de la dirección, sin códigos postales ni el país. */
+function cityName(city) {
+  return cleanSegments(city)
+    .map((seg) => seg.replace(/\b\d{4,5}\b/g, " ").replace(/\s+/g, " ").trim())
+    .filter((seg) => seg && !COUNTRY_NAMES.has(normPart(seg)))
+    .join(" ");
+}
+
+/**
+ * ¿El sitio de Places cae en el municipio? En España (country ES) y con el
+ * mismo código postal o el mismo municipio (sin acentos ni mayúsculas).
+ */
+function placeInMunicipality(place, { postalCode, city }) {
+  const comps = Array.isArray(place.addressComponents) ? place.addressComponents : [];
+  const of = (type) => comps.filter((c) => Array.isArray(c.types) && c.types.includes(type));
+  const country = of("country")[0];
+  if (!country || String(country.shortText || "").toUpperCase() !== "ES") return false;
+  const pc = String(postalCode || "").trim();
+  if (pc && of("postal_code").some((c) => String(c.longText || c.shortText || "").trim() === pc)) return true;
+  const name = normPart(cityName(city));
+  if (!name) return false;
+  return MUNICIPALITY_TYPES.some((t) =>
+    of(t).some((c) => [c.longText, c.shortText].some((x) => x && normPart(x) === name))
+  );
+}
+
+/**
+ * Busca el sitio en Places. -> { lat, lng, provider: "google_places", formatted, query } | null.
+ * Nunca lanza.
+ */
+async function geocodePlaces({ name, street, postalCode, city }, near, key) {
+  if (Date.now() < placesBlockedUntil) return null;
+  const textQuery = [name, cleanStreet(street), postalCode, cityName(city)]
+    .map((x) => String(x || "").replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .join(", ");
+  const body = { textQuery, languageCode: "es", regionCode: "ES" };
+  // Cerca del punto (aproximado) que ya ha dado Geocoding: el CP o la ciudad
+  if (near) body.locationBias = { circle: { center: { latitude: near.lat, longitude: near.lng }, radius: 10000 } };
+  try {
+    const { status, json } = await httpsPostJson(PLACES_URL, body, { "X-Goog-Api-Key": key, "X-Goog-FieldMask": PLACES_FIELDS });
+    if (status !== 200) {
+      placesBlockedUntil = Date.now() + PLACES_COOLDOWN_MS;
+      const st = json && json.error && json.error.status ? ` ${json.error.status}` : "";
+      console.error(`[geocode] Google Places falló: respondió ${status}${st} — se usa Geocoding (sin Places durante 10 min)`);
+      return null;
+    }
+    for (const p of (json && json.places) || []) {
+      const loc = p.location || {};
+      if (!Number.isFinite(loc.latitude) || !Number.isFinite(loc.longitude)) continue;
+      const types = Array.isArray(p.types) ? p.types : [];
+      if (!types.length || types.every((t) => AREA_TYPES.has(t))) continue;
+      if (!placeInMunicipality(p, { postalCode, city })) continue;
+      const label = p.displayName && p.displayName.text ? p.displayName.text : "";
+      return {
+        lat: loc.latitude, lng: loc.longitude, provider: "google_places",
+        formatted: [label, p.formattedAddress].filter(Boolean).join(" · "), query: textQuery,
+      };
+    }
+    console.warn("[geocode] Google Places sin resultado en el municipio:", textQuery);
+    return null;
+  } catch (e) {
+    placesBlockedUntil = Date.now() + PLACES_COOLDOWN_MS;
+    console.error("[geocode] Google Places falló:", redactKey(e.message, key), "— se usa Geocoding (sin Places durante 10 min)");
+    return null;
+  }
 }
 
 /* ------------------------------------------------------------------
@@ -270,6 +396,12 @@ function geocodeQueries({ street, postalCode, city, country } = {}) {
  * proveedor da un error (red, 429, 5xx), no se sigue reintentando.
  * sourceAddress es siempre la dirección completa: con ella se decide al editar
  * si hay que volver a geocodificar.
+ *
+ * Con Google: si un resultado no es exacto (ROOFTOP / RANGE_INTERPOLATED) se
+ * siguen probando las consultas con calle, y se queda el más preciso. Si
+ * ninguno es exacto y viene parts.name (título del evento), se pregunta a
+ * Places una vez; si su punto cae en el municipio, se usa ese (precisión
+ * exact, geoProvider "google_places"). Si no, el de Geocoding, como antes.
  */
 async function geocodeAddress(parts) {
   const queries = geocodeQueries(parts || {});
@@ -280,19 +412,31 @@ async function geocodeAddress(parts) {
   // 1) Google, con los mismos reintentos
   if (key) {
     let failed = false;
+    let best = null;
     for (const { q, precision } of queries) {
+      // Ya hay un resultado (no exacto): solo se siguen probando las consultas con calle
+      if (best && precision !== "exact") break;
       try {
         const out = await geocodeGoogle(q, key);
         if (out) {
-          const { googlePrecision: gp, ...geo } = out;
-          return { ...geo, precision: lowerPrecision(precision, gp), query: q, sourceAddress };
+          const { googlePrecision: gp, rooftop, ...geo } = out;
+          const cand = { ...geo, precision: lowerPrecision(precision, gp), query: q, sourceAddress };
+          if (rooftop) return cand;
+          if (!best || PRECISION_RANK[cand.precision] > PRECISION_RANK[best.precision]) best = cand;
         }
       } catch (e) {
-        console.error("[geocode] Google falló:", redactKey(e.message, key), "| dir:", q, "— se prueba con Nominatim");
+        console.error("[geocode] Google falló:", redactKey(e.message, key), "| dir:", q, "— se prueba con", best ? "lo que ya había" : "Nominatim");
         failed = true;
         break;
       }
     }
+    // Sin punto exacto: Places con el nombre del evento
+    const pKey = placesKey();
+    if (!failed && pKey && String((parts && parts.name) || "").trim()) {
+      const place = await geocodePlaces(parts, best, pKey);
+      if (place) return { ...place, precision: "exact", sourceAddress };
+    }
+    if (best) return best;
     if (!failed) console.warn("[geocode] Google sin resultado:", queries.map((x) => x.q).join(" | "), "— se prueba con Nominatim");
   }
 
@@ -330,6 +474,6 @@ function applyGeo(target, geo, sourceAddressFallback) {
 module.exports = { geocodeAddress, applyGeo, buildAddress, geocodeQueries, googlePrecision, cleanStreet };
 // Para los tests: vaciar la caché y la pausa
 Object.defineProperty(module.exports, "_resetNominatim", {
-  value: () => { nominatimCache.clear(); nominatimBlockedUntil = 0; lastNominatimAt = 0; },
+  value: () => { nominatimCache.clear(); nominatimBlockedUntil = 0; lastNominatimAt = 0; placesBlockedUntil = 0; },
   enumerable: false,
 });
