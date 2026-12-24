@@ -5528,6 +5528,11 @@ async function updateEventHandler(req, res) {
       const geo2 = await geocodeAddress({ street: newStreet, postalCode: newPostal, city: newCity });
       applyGeo(update, geo2, newAddress);
       geocodeFailedNow = !geo2;
+      // Ubicación manual con la dirección cambiada y sin encontrar la nueva:
+      // las coordenadas (de la dirección vieja) se conservan, como en cualquier
+      // evento, pero ya no cuentan como manuales (si no, ningún script las
+      // volvería a geocodificar).
+      if (!geo2 && event.geoPrecision === "manual") update.$unset = { geoPrecision: 1 };
     }
 
     // Tandas: nunca se escribe lo que manda el cliente tal cual (podría

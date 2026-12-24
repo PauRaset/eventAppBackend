@@ -240,9 +240,11 @@ const eventSchema = new mongoose.Schema(
       default: "pending",
     },
     // Precisión del punto (utils/geocode.js): «exact» (con la calle), «postal»
-    // (código postal + ciudad) o «city» (solo la ciudad). Sin el campo: eventos
-    // anteriores o sin coordenadas.
-    geoPrecision:     { type: String, enum: ["exact", "postal", "city"], default: undefined },
+    // (código postal + ciudad) o «city» (solo la ciudad). «manual»: coordenadas
+    // puestas a mano (scripts/setEventLocation.js); no se tocan al editar el
+    // evento salvo que cambie la dirección. Sin el campo: eventos anteriores o
+    // sin coordenadas.
+    geoPrecision:     { type: String, enum: ["exact", "postal", "city", "manual"], default: undefined },
     geoProvider:      { type: String, default: "" },
     geoFormatted:     { type: String, default: "" },
     geoUpdatedAt:     { type: Date, default: null },
