@@ -1,6 +1,9 @@
 // utils/geocode.js
 // Geocodificación sin dependencias externas (módulo https nativo).
-// Proveedor: Google si existe GOOGLE_GEOCODING_KEY, si no Nominatim (OSM).
+// Proveedor: Google primero si existe GOOGLE_GEOCODING_KEY (region=es,
+// language=es, components=country:ES); Nominatim (OSM) si no hay clave o si
+// Google falla (error, cuota, clave rechazada) o no encuentra nada con ninguna
+// de las consultas. La clave NUNCA sale en los logs.
 const https = require("https");
 
 function httpsGetJson(url, headers = {}) {
@@ -78,21 +81,51 @@ function buildAddress({ street, postalCode, city, country }) {
   return parts.join(", ");
 }
 
+/* ------------------------------------------------------------------
+   Google Geocoding API
+------------------------------------------------------------------- */
+const PRECISION_RANK = { city: 1, postal: 2, exact: 3 };
+/** La menos precisa de las dos (la consulta puede pedir «exact» y Google dar solo la ciudad). */
+const lowerPrecision = (a, b) => (!b ? a : !a ? b : PRECISION_RANK[a] <= PRECISION_RANK[b] ? a : b);
+
+const EXACT_TYPES = new Set([
+  "street_address", "premise", "subpremise", "establishment", "point_of_interest",
+  "intersection", "route", "night_club", "bar", "restaurant", "plus_code",
+]);
+/**
+ * Precisión del resultado de Google: exact (dirección, local, calle o punto
+ * ROOFTOP/RANGE_INTERPOLATED), postal (código postal), city (localidad, barrio,
+ * provincia…). null si solo es el país (no sirve para el mapa).
+ */
+function googlePrecision(r) {
+  const types = Array.isArray(r.types) ? r.types : [];
+  const lt = r.geometry && r.geometry.location_type;
+  if (types.some((t) => EXACT_TYPES.has(t)) || lt === "ROOFTOP" || lt === "RANGE_INTERPOLATED") return "exact";
+  if (types.includes("postal_code")) return "postal";
+  if (types.length && types.every((t) => t === "country" || t === "political")) return null;
+  return "city";
+}
+
+/** Quita la clave de cualquier texto (por si un error la incluyera). */
+const redactKey = (text, key) => (key ? String(text).split(key).join("***") : String(text));
+
+/**
+ * Una consulta a Google. -> { lat, lng, provider, formatted, googlePrecision } | null (sin resultado).
+ * Lanza si Google falla (red, HTTP distinto de 200, OVER_QUERY_LIMIT,
+ * REQUEST_DENIED, INVALID_REQUEST, UNKNOWN_ERROR): entonces se prueba Nominatim.
+ */
 async function geocodeGoogle(address, key) {
-  const url =
-    "https://maps.googleapis.com/maps/api/geocode/json?address=" +
-    encodeURIComponent(address) +
-    "&key=" + key +
-    "&region=es&language=es";
-  const { json } = await httpsGetJson(url);
-  if (json.status !== "OK" || !json.results || !json.results.length) return null;
-  const r = json.results[0];
-  return {
-    lat: r.geometry.location.lat,
-    lng: r.geometry.location.lng,
-    provider: "google",
-    formatted: r.formatted_address || "",
-  };
+  const params = new URLSearchParams({ address, key, region: "es", language: "es", components: "country:ES" });
+  const { status, json } = await httpsGetJson(`https://maps.googleapis.com/maps/api/geocode/json?${params}`);
+  if (status !== 200 || !json) throw new Error(`google respondió ${status}`);
+  if (json.status === "ZERO_RESULTS") return null;
+  if (json.status !== "OK") throw new Error(`google: ${json.status}`); // sin error_message: no se registra nada de la petición
+  const r = (json.results || [])[0];
+  const loc = r && r.geometry && r.geometry.location;
+  if (!loc || !Number.isFinite(loc.lat) || !Number.isFinite(loc.lng)) return null;
+  const gp = googlePrecision(r);
+  if (!gp) return null; // solo «España»
+  return { lat: loc.lat, lng: loc.lng, provider: "google", formatted: r.formatted_address || "", googlePrecision: gp };
 }
 
 /* ------------------------------------------------------------------
@@ -215,13 +248,34 @@ async function geocodeAddress(parts) {
   const queries = geocodeQueries(parts || {});
   if (!queries.length) return null;
   const sourceAddress = queries[0].q;
-  const key = process.env.GOOGLE_GEOCODING_KEY;
+  const key = String(process.env.GOOGLE_GEOCODING_KEY || "").trim();
+
+  // 1) Google, con los mismos reintentos
+  if (key) {
+    let failed = false;
+    for (const { q, precision } of queries) {
+      try {
+        const out = await geocodeGoogle(q, key);
+        if (out) {
+          const { googlePrecision: gp, ...geo } = out;
+          return { ...geo, precision: lowerPrecision(precision, gp), query: q, sourceAddress };
+        }
+      } catch (e) {
+        console.error("[geocode] Google falló:", redactKey(e.message, key), "| dir:", q, "— se prueba con Nominatim");
+        failed = true;
+        break;
+      }
+    }
+    if (!failed) console.warn("[geocode] Google sin resultado:", queries.map((x) => x.q).join(" | "), "— se prueba con Nominatim");
+  }
+
+  // 2) Nominatim (sin clave de Google, o si Google ha fallado o no ha encontrado nada)
   for (const { q, precision } of queries) {
     try {
-      const out = key ? await geocodeGoogle(q, key) : await geocodeNominatim(q);
+      const out = await geocodeNominatim(q);
       if (out) return { ...out, precision, query: q, sourceAddress };
     } catch (e) {
-      console.error("[geocode] fallo:", e.message, "| dir:", q);
+      console.error("[geocode] fallo:", redactKey(e.message, key), "| dir:", q);
       return null;
     }
   }
@@ -246,7 +300,7 @@ function applyGeo(target, geo, sourceAddressFallback) {
   return target;
 }
 
-module.exports = { geocodeAddress, applyGeo, buildAddress, geocodeQueries };
+module.exports = { geocodeAddress, applyGeo, buildAddress, geocodeQueries, googlePrecision };
 // Para los tests: vaciar la caché y la pausa
 Object.defineProperty(module.exports, "_resetNominatim", {
   value: () => { nominatimCache.clear(); nominatimBlockedUntil = 0; lastNominatimAt = 0; },
