@@ -12,7 +12,7 @@ const Event = require("../models/Event");
 const { accessInfo } = require("../utils/accessType");
 const { ageInfo } = require("../utils/eventAge"); // minAge del evento (M1)
 const { eventAvailability } = require("../utils/stock");
-const { resolveViewer, privacyUpdateFromBody, canSee, visibilityOf, isAcceptedFollower, isBlocked, effectiveIsPrivate, clubPublicPrivacyFields } = require("../utils/privacy");
+const { resolveViewer, privacyUpdateFromBody, canSee, visibilityOf, isAcceptedFollower, isBlocked, effectiveIsPrivate, clubPublicPrivacyFields, isClubAccount, restrictsPrivacy, isPrivacyKey, CLUB_ALWAYS_PUBLIC } = require("../utils/privacy");
 const { normalizeLanguage, languageOf, rememberLanguageFromRequest } = require("../utils/userLanguage");
 const { cleanBio } = require("../utils/bio"); // bio: máx. 150, sin HTML
 const { followState } = require("../utils/followState"); // isFollowing/requestPending/followsMe del perfil
@@ -667,6 +667,13 @@ async function updateMeHandler(req, res) {
     const parsed = sanitizeProfileUpdate(req.body || {});
     if (parsed.error) return res.status(parsed.error.status).json(parsed.error.body);
     const update = parsed.set;
+    // Cuenta club: siempre pública. Hacerla privada o restringir una
+    // visibilidad -> 400 club_always_public sin guardar nada; mandar los
+    // valores públicos se acepta (no cambia nada que se vea).
+    if (Object.keys(update).some(isPrivacyKey) && restrictsPrivacy(update)) {
+      const who = await User.findById(req.user.id).select("_id role").lean();
+      if (isClubAccount(who)) return res.status(400).json(CLUB_ALWAYS_PUBLIC);
+    }
     // Fecha de nacimiento (una sola vez): se valida antes de tocar nada
     const withBirthDate = typeof (req.body || {}).birthDate !== "undefined";
     if (withBirthDate) {

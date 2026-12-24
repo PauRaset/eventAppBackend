@@ -6,7 +6,7 @@ const router = express.Router();
 const User = require("../models/User");
 const Event = require("../models/Event"); // <- para /me/attending
 const { accessInfo } = require("../utils/accessType");
-const { parseBooleanInput, resolveViewer, canSee, isBlocked, withoutAttendees, isClubAccount, effectiveIsPrivate } = require("../utils/privacy"); // isPrivate en /update; canViewContent en /:userId
+const { parseBooleanInput, resolveViewer, canSee, isBlocked, withoutAttendees, isClubAccount, effectiveIsPrivate, CLUB_ALWAYS_PUBLIC } = require("../utils/privacy"); // isPrivate en /update; canViewContent en /:userId
 const { cleanBio } = require("../utils/bio"); // bio: máx. 150, sin HTML
 const { blockedIdSet } = require("../utils/blocks"); // búsqueda: sin bloqueados
 const { followState } = require("../utils/followState"); // isFollowing/requestPending/followsMe en /:userId
@@ -435,6 +435,10 @@ router.put("/update", anyAuth, ensureUserId, async (req, res) => {
 
     const user = await resolveUserFromRequest(req);
     if (!user) return res.status(404).json({ error: "user_not_found", message: "Usuario no encontrado" });
+    // Cuenta club: siempre pública. isPrivate true -> 400 sin guardar nada
+    if (isClubAccount(user) && parseBooleanInput(isPrivate) === true) {
+      return res.status(400).json(CLUB_ALWAYS_PUBLIC);
+    }
 
     // Username: solo si cambia. Espectadores: formato del alta (en minúsculas).
     // Todos: único sin distinguir mayúsculas (409 username_taken).

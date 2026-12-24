@@ -215,6 +215,24 @@ function withoutAttendees(event) {
   return rest;
 }
 
+/**
+ * ¿Un $set de privacidad (el de privacyUpdateFromBody) haría menos pública la
+ * cuenta? isPrivate true o alguna visibilidad distinta de 'public'. Las
+ * cuentas club no pueden: 400 club_always_public (CLUB_ALWAYS_PUBLIC).
+ */
+function restrictsPrivacy(set = {}) {
+  return Object.entries(set).some(([k, v]) => {
+    if (k === 'isPrivate') return v === true;
+    if (VISIBILITY_KEYS.includes(k) || k.startsWith('privacySettings.')) return v !== 'public';
+    return false;
+  });
+}
+const isPrivacyKey = (k) => k === 'isPrivate' || VISIBILITY_KEYS.includes(k) || k.startsWith('privacySettings.');
+const CLUB_ALWAYS_PUBLIC = {
+  error: 'club_always_public',
+  message: 'Las cuentas de club son siempre públicas: no tienen ajustes de privacidad',
+};
+
 /* ------------------------------------------------------------------
    Ajustes de privacidad que llegan en un body
 ------------------------------------------------------------------- */
@@ -269,6 +287,9 @@ module.exports = {
   isClubAccount,
   effectiveIsPrivate,
   clubPublicPrivacyFields,
+  restrictsPrivacy,
+  isPrivacyKey,
+  CLUB_ALWAYS_PUBLIC,
   withoutAttendees,
   parseBooleanInput,
   privacyUpdateFromBody,
