@@ -25,7 +25,16 @@
 //       (utils/accountDeletion.js deleteAccount). Solo espectadores con
 //       firebaseUid, sin pedidos pagados con importe, sin entradas válidas y
 //       que no sean dueños ni gestores de un club. Si no, se niega y sugiere
-//       --suspend. En Firestore solo toca los documentos de ese uid
+//       --suspend. Con --force también los que tienen pedidos pagados o
+//       entradas válidas (cuentas de prueba): se borran igual que con
+//       «Eliminar cuenta» (pedidos y entradas anonimizados, no borrados; el
+//       pedido sigue pagado y Stripe no se toca) y además sus entradas válidas
+//       de eventos que no han terminado se ANULAN antes (cancelled: la puerta
+//       las rechaza; no se devuelve el dinero ni se liberan plazas). Las de
+//       otros asignadas a él no se anulan: vuelven a quien las compró. Nunca
+//       clubs, ni dueños o gestores de un club, ni cuentas sin firebaseUid.
+//       El DRY-RUN lista qué pedidos y entradas se anonimizan y cuáles se
+//       anulan. En Firestore solo toca los documentos de ese uid
 //       (attendances con userId == uid y users/{uid}); en Firebase Auth borra
 //       ese usuario.
 //
@@ -216,37 +225,98 @@ async function unsuspend(raw, apply) {
   console.log(apply ? "Hecho." : "DRY-RUN: no se ha escrito nada. Añade --apply para reactivarlas.");
 }
 
-/** Motivos por los que NO se puede borrar (vacío: se puede). */
+/**
+ * Motivos por los que NO se puede borrar. hard: nunca (ni con --force);
+ * soft: pedidos pagados con importe o entradas válidas (con --force sí).
+ */
 async function deleteBlockers(u, s) {
-  const why = [];
-  if (u.role === "club") why.push("es una cuenta club (tiene eventos, ventas y Stripe)");
-  if (!u.firebaseUid) why.push("no tiene cuenta de Firebase (el borrado de la app va por el uid)");
-  if (s.paidWithAmount) why.push(`tiene ${s.paidWithAmount} pedidos pagados con importe`);
+  const hard = [];
+  const soft = [];
+  if (u.role === "club") hard.push("es una cuenta club (tiene eventos, ventas y Stripe)");
+  if (!u.firebaseUid) hard.push("no tiene cuenta de Firebase (el borrado de la app va por el uid)");
   const keys = keysOf(u);
+  if (await Club.exists({ $or: [{ ownerUserId: { $in: keys } }, { managers: { $in: keys } }] })) hard.push("es dueño o gestor de un club");
+  if (s.paidWithAmount) soft.push(`tiene ${s.paidWithAmount} pedidos pagados con importe`);
   // Mismo criterio que la app: entradas emitidas de eventos que no han
   // terminado, sin contar las plazas gratuitas de lista (el borrado las da de baja)
   const { upcomingTickets } = require("../utils/accountDeletion");
   const upcoming = (await upcomingTickets(u)).length;
-  if (upcoming) why.push(`tiene ${upcoming} entradas válidas para eventos que no han terminado`);
-  if (await Club.exists({ $or: [{ ownerUserId: { $in: keys } }, { managers: { $in: keys } }] })) why.push("es dueño o gestor de un club");
-  return why;
+  if (upcoming) soft.push(`tiene ${upcoming} entradas válidas para eventos que no han terminado`);
+  return { hard, soft };
 }
 
-async function del(raw, apply) {
+/**
+ * Qué les pasará a sus pedidos y entradas (lo mismo que busca deleteAccount):
+ *  - orders: todos sus pedidos (por _id o uid): se anonimizan, el estado no cambia;
+ *  - own: entradas suyas (dueño o de sus pedidos): se anonimizan;
+ *  - cancel: de esas, las válidas de eventos que no han terminado (upcomingTickets,
+ *    sin plazas gratuitas de lista): con --force se anulan (cancelled) antes;
+ *  - assigned: entradas de OTROS asignadas o reclamadas por él: se le quita la
+ *    asignación (vuelven a quien las compró), no se anulan.
+ */
+async function purchasePlan(u) {
+  const keys = keysOf(u);
+  const orders = await Order.find({ userId: { $in: keys } }).select("_id eventId status amountEUR channel createdAt").sort({ createdAt: 1 }).lean();
+  const orderIds = orders.map((o) => o._id);
+  const own = await Ticket.find({ $or: [{ ownerUserId: { $in: keys } }, ...(orderIds.length ? [{ orderId: { $in: orderIds } }] : [])] })
+    .select("_id eventId orderId status")
+    .lean();
+  const ownIds = new Set(own.map((t) => String(t._id)));
+  const assigned = await Ticket.find({
+    _id: { $nin: own.map((t) => t._id) },
+    $or: [{ assignedToUserId: { $in: keys } }, { claimedByUserId: { $in: keys } }],
+  })
+    .select("_id eventId status")
+    .lean();
+  const { upcomingTickets } = require("../utils/accountDeletion");
+  const cancel = (await upcomingTickets(u)).filter((t) => ownIds.has(String(t._id))).map((t) => String(t._id));
+  const evIds = [...new Set([...orders, ...own, ...assigned].map((x) => String(x.eventId)).filter((id) => HEX24.test(id)))];
+  const titles = new Map((await Event.find({ _id: { $in: evIds } }).select("_id title").lean()).map((e) => [String(e._id), e.title || ""]));
+  return { orders, own, assigned, cancel: new Set(cancel), titles };
+}
+
+function printPlan(plan, force) {
+  const ev = (id) => `«${plan.titles.get(String(id)) || "evento borrado"}»`;
+  const eur = (n) => (Number(n) > 0 ? `${Number(n).toFixed(2)} €` : "gratis");
+  if (!plan.orders.length && !plan.own.length && !plan.assigned.length) {
+    console.log("      sin pedidos ni entradas");
+    return;
+  }
+  for (const o of plan.orders) {
+    console.log(`      pedido  ${o._id}  ${ev(o.eventId)} · ${o.status} · ${eur(o.amountEUR)} · ${o.channel || "-"} → se anonimiza (sigue ${o.status}; Stripe y comisiones igual)`);
+  }
+  for (const t of plan.own) {
+    const anular = plan.cancel.has(String(t._id));
+    console.log(`      entrada ${t._id}  ${ev(t.eventId)} · ${t.status} → se anonimiza${anular ? (force ? " y SE ANULA (cancelled: no vale en la puerta)" : " (válida: con --force se anularía)") : ""}`);
+  }
+  for (const t of plan.assigned) {
+    console.log(`      entrada ${t._id}  ${ev(t.eventId)} · ${t.status} · de otra persona, asignada a él → se le quita la asignación (no se anula)`);
+  }
+}
+
+async function del(raw, apply, force) {
   const targets = await loadTargets(raw, "--delete");
   if (!targets) return;
   // Primero se comprueban TODAS: si alguna no se puede borrar, no se borra ninguna
   const checked = [];
-  for (const { u, s } of targets) checked.push({ u, s, why: await deleteBlockers(u, s) });
-  for (const { u, s, why } of checked) {
+  for (const { u, s } of targets) {
+    const { hard, soft } = await deleteBlockers(u, s);
+    const why = force ? hard : [...hard, ...soft];
+    checked.push({ u, s, hard, why, plan: why.length ? null : await purchasePlan(u) });
+  }
+  for (const { u, s, hard, why, plan } of checked) {
     console.log(describe(u, s));
     if (why.length) {
-      console.log(`    ✘ no se puede borrar: ${why.join("; ")}. Usa --suspend ${u._id}\n`);
+      const alt = hard.length ? "" : " (o --force para borrarla igual: pedidos y entradas anonimizados, entradas válidas anuladas)";
+      console.log(`    ✘ no se puede borrar: ${why.join("; ")}. Usa --suspend ${u._id}${alt}\n`);
     } else {
       console.log("    → se borraría con la función de «Eliminar cuenta» de la app:");
       console.log("      fuera de seguidores/seguidos/solicitudes/bloqueos de los demás, de «Quién va», sus fotos (y los archivos),");
       console.log("      reacciones, firmas, notificaciones, promociones; sus pedidos y entradas se anonimizan (no se borran);");
-      console.log("      Firestore: solo attendances con userId == su uid y users/{su uid}; Firebase Auth: se borra su usuario.\n");
+      console.log("      Firestore: solo attendances con userId == su uid y users/{su uid}; Firebase Auth: se borra su usuario.");
+      printPlan(plan, force);
+      if (plan.cancel.size) console.log(`      ${plan.cancel.size} entradas válidas se ANULAN (no se devuelve el dinero ni se liberan las plazas)`);
+      console.log("");
     }
   }
   const blocked = checked.filter((c) => c.why.length);
@@ -264,7 +334,7 @@ async function del(raw, apply) {
   require("../middlewares/firebaseAdmin");
   const { deleteAccount } = require("../utils/accountDeletion");
   const { uidHash } = require("../utils/accountHash");
-  for (const { u } of checked) {
+  for (const { u, plan } of checked) {
     // El mismo documento que carga POST /api/users/me/delete
     const user = await User.findOne({ _id: u._id, firebaseUid: u.firebaseUid }).select("_id firebaseUid role").lean();
     if (!user || user.role === "club") {
@@ -272,9 +342,19 @@ async function del(raw, apply) {
       continue;
     }
     try {
+      // --force: primero se anulan sus entradas válidas (solo las que siguen
+      // issued: una usada en la puerta mientras tanto no se toca), y después
+      // el borrado de la app las anonimiza con lo demás
+      if (force && plan.cancel.size) {
+        const r = await Ticket.updateMany(
+          { _id: { $in: [...plan.cancel].map((id) => new mongoose.Types.ObjectId(id)) }, status: "issued" },
+          { $set: { status: "cancelled", cancelledAt: new Date() } }
+        );
+        console.log(`  ${u._id}: ${Number(r.nModified ?? r.modifiedCount ?? 0)} entradas anuladas`);
+      }
       await deleteAccount({ user, uid: user.firebaseUid });
       console.log(`  ✔ ${u._id}: borrada`);
-      console.log("[account] cuenta eliminada (scripts/listUsers.js)", { uidHash: uidHash(user.firebaseUid).slice(0, 12) });
+      console.log("[account] cuenta eliminada (scripts/listUsers.js)", { uidHash: uidHash(user.firebaseUid).slice(0, 12), force: !!force });
     } catch (e) {
       // Idempotente, como en la app: repetir el comando continúa donde se quedó
       console.log(`  ✘ ${u._id}: falló en el paso ${e.step || "?"}: ${e.message}. Vuelve a lanzar el mismo comando para continuar.`);
@@ -288,6 +368,8 @@ async function main() {
   const ops = ["--suspend", "--unsuspend", "--delete"].filter((f) => arg(f) !== undefined);
   if (ops.length > 1) return fail("Solo una de --suspend, --unsuspend o --delete a la vez");
   if (apply && !ops.length) return fail("--apply necesita --suspend, --unsuspend o --delete");
+  const force = process.argv.includes("--force");
+  if (force && ops[0] !== "--delete") return fail("--force solo vale con --delete");
 
   if (!MONGO_URI) throw new Error("Falta MONGO_URI en el entorno (.env)");
   // Sin crear índices al conectar (el listado es de solo lectura)
@@ -297,7 +379,7 @@ async function main() {
   if (!ops.length) return list();
   if (ops[0] === "--suspend") return suspend(arg("--suspend"), apply);
   if (ops[0] === "--unsuspend") return unsuspend(arg("--unsuspend"), apply);
-  return del(arg("--delete"), apply);
+  return del(arg("--delete"), apply, force);
 }
 
 main()
